@@ -6,7 +6,7 @@ import { loadContent } from "./content-node.ts";
 import { makeRng } from "./rng.ts";
 import {
   createCharacter, fossilizeCurrent, intervene, newWorld,
-  poleLabel, recordRediscovery, chronicle, worldTime,
+  poleLabel, recordRediscovery, chronicle, worldTime, migrateWorld,
 } from "./world.ts";
 import { saveWorld, loadWorld } from "./persist-node.ts";
 import { computeVariation, exposureGain, QUIRK_THRESHOLDS } from "./variation.ts";
@@ -220,10 +220,10 @@ for (const e of world.chronicle) {
 // ---------- 永続化の往復確認 ----------
 hr("永続化（セーブ→ロード往復）");
 // ⚠ `new URL(...).pathname` は percent-encode されたまま＝非ASCII パス配下だと別ディレクトリを作ってしまう（cli.ts と同根）。
-const savePath = fileURLToPath(new URL("../save/world.json", import.meta.url));
+const savePath = fileURLToPath(new URL("../save/world.v1.txt", import.meta.url));
 saveWorld(world, savePath);
 const loaded = loadWorld(savePath);
-say(`saved fossils=${world.fossils.length} → loaded fossils=${loaded.fossils.length} / 年代記 ${loaded.chronicle.length}件 / 一致=${JSON.stringify(loaded) === JSON.stringify(world)}`);
+say(`saved fossils=${world.fossils.length} → loaded fossils=${loaded.fossils.length} / 年代記 ${loaded.chronicle.length}件 / 一致=${JSON.stringify(loaded) === JSON.stringify(migrateWorld(JSON.parse(JSON.stringify(world)) as World))}`);
 
 hr("一周完了");
 say("潜行→深蝕→遭遇→死(最後の一手)→化石化→世代交代(系譜)→噂→再発見→干渉→年代記 ── すべて実行時LLMなしで成立。");

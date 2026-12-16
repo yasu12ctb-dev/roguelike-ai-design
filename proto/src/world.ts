@@ -15,8 +15,9 @@ import { syncQuestCounter } from "./quests.ts";
 let idCounter = 0;
 const newId = (prefix: string) => `${prefix}_${(++idCounter).toString(36)}`;
 
-/** セーブ版数（v2=②ステ／v3=③ spells／v4=④ equipment／v6=歩ける街シーン／v7=金貨／v8=依頼／v9=同行。横断D）。 */
-export const SAVE_VERSION = 9;
+/** セーブ版数（v2=②ステ／v3=③ spells／v4=④ equipment／v6=歩ける街シーン／v7=金貨／v8=依頼／v9=同行／v10=段階1の新形式。横断D）。
+ *  キーの世代（save-format.ts の SAVE_GEN）と1対1＝互換なしに上げるときは必ず両方を上げる。 */
+export const SAVE_VERSION = 10;
 
 /** 世界時間（4-14G・層1）＝ generation（死/退隠でのみ増える＝家系の深さ）＋ eraBeats（深部での営み＝
  *  生還で増える＝世界の熱）。時間系（変質・弧・遭遇重み）はこれを参照＝死を回避する熟練者でも世界が老ける。

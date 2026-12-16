@@ -8,7 +8,7 @@ import { makeRng, type Rng } from "../rng.ts";
 import {
   newWorld, createCharacter, fossilizeCurrent, retireCurrent, fossilizeCompanion, fossilizeAbandoned, intervene, recordRediscovery,
   worldTime, accrueWorldClock, stampReached,
-  chronicle, poleLabel, finalActLabel, migrateWorld, awardSeal, abyssUnlocked, setArc, getArc,
+  chronicle, poleLabel, finalActLabel, awardSeal, abyssUnlocked, setArc, getArc,
   grantEchoOnRequiem, consumeEcho, ECHO_DEPLOY_COST,
   BLOOD_SPELLS, PUPIL_SPELLS,
 } from "../world.ts";
@@ -63,8 +63,8 @@ import {
 import type { Actor, Character, DeathManner, FinalActChoice, Fossil, Fragment, Item, ItemSlot, LivingActor, Quest, RosterActor, SetPiece, Storylet, TownContext, World } from "../types.ts";
 import { diffMods, SELECTABLE_DIFFICULTIES, DIFFICULTY_LABEL, DIFFICULTY_BLURB, type Difficulty } from "../difficulty.ts";
 import { SEAL_KEYS, SEAL_LABEL } from "../types.ts";
+import { KEYS, LEGACY_WORLD_KEY, makeStore, bootWorld, openWorld, encodeWorld, encodeDive, decodeDive, type BootResult, type DiveSnapshot } from "../save-format.ts";
 
-const SAVE_KEY = "sekitsui.world.v0";
 // アプリ版数（最新かの判定用）。デプロイのたびに必ず上げる。sw.js の CACHE も同値に揃える。
 export const APP_VERSION = "0.176.0";
 export const APP_BUILD = "2026-09-12";
@@ -500,7 +500,6 @@ function inCalmZone(): boolean {
   return true;
 }
 // ── 最期の残響・守り手/呪詛（RFC・P1-B）：盤面の器（数値はテスト調整候補） ──
-const ECHO_MIASMA_R = 1;        // 呪詛：蝕の霧の半径（Chebyshev）
 const ECHO_SHADE_REWARD = 6;    // 呪詛：怨念の影撃破の gold＝先代 level × これ（死者Lv由来固定＝呪い死 farm は常に損）
 /** 化石の周囲リング（半径1→3）から、空き床マスを最大 n 個 集める（決定論・スキャン順）。stairs/化石/宝箱/敵/既配置を避ける。 */
 function echoFreeTilesNear(f: Floor, cx: number, cy: number, n: number, avoid: Set<string>): Pos[] {
@@ -725,30 +724,28 @@ function showFloorBanner(text: string, abyss = false): void {
 }
 
 // ---------- 世界の永続化 ----------
-const SAVE_BAK_KEY = SAVE_KEY + ".bak"; // 壊れて読めなかったセーブの退避先（黙って消さない＝復元の余地を残す）
+// 形式・判定・窓口は src/save-format.ts（設計書 docs/stage-1-foundation-design.md）。保存データへの読み書きは必ず store を通す。
+const store = makeStore(localStorage);
+// 旧形式（v0.176.0 まで）の世界が端末に残っているか。見るのは有無だけ＝読まない・書かない・消さない。
+const hasLegacyWorld = !!localStorage.getItem(LEGACY_WORLD_KEY);
+const booted: BootResult = bootWorld(store);
 function loadOrCreateWorld(): World {
-  const raw = localStorage.getItem(SAVE_KEY);
-  if (raw) {
-    try {
-      const w = migrateWorld(JSON.parse(raw) as World);
-      log(`（前回の世界を読み込んだ：第${w.generation}世代 / 化石${w.fossils.length}件）`, "dim");
-      return w;
-    } catch {
-      // 壊れたセーブは黙って捨てず退避（次の save で上書きされる前に）。設定→読み込みで救える余地を残す。
-      try { localStorage.setItem(SAVE_BAK_KEY, raw); } catch { /* ignore */ }
-      log("⚠ 前回のセーブを読み込めませんでした。新しい世界で始めます（壊れたデータは退避しました）。", "warn");
-    }
+  if (booted.state === "ok") {
+    log(`（前回の世界を読み込んだ：第${booted.world.generation}世代 / 化石${booted.world.fossils.length}件）`, "dim");
+    return booted.world;
   }
+  // 読めないセーブは bootWorld が退避済み（次の save で上書きされる前に）。halt-* はこの後 boot() が知らせを出して止まる＝この世界では遊ばない。
+  if (booted.state === "recovered") log("⚠ 前回のセーブを読み込めませんでした。新しい世界で始めます（壊れたデータは退避しました）。", "warn");
   log("（新しい世界が生まれた）", "dim");
   return newWorld(Date.now() % 2147483647);
 }
 let storageWarned = false; // ストレージ不可の警告は一度だけ（毎手のログ氾濫を避ける）
 const save = () => {
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(world));
+    store.set(KEYS.world, encodeWorld(world));
   } catch {
     // 容量超過/プライベートモード等。途中保存を捨てて再試行し、なお不可ならゲームは続行しつつ一度だけ警告。
-    try { localStorage.removeItem(DIVE_KEY); localStorage.setItem(SAVE_KEY, JSON.stringify(world)); }
+    try { store.remove(KEYS.dive); store.set(KEYS.world, encodeWorld(world)); }
     catch { if (!storageWarned) { storageWarned = true; log("⚠ セーブできません（ブラウザのストレージが使えない可能性）。設定→「セーブを書き出す」で保管を。", "warn"); } }
   }
   saveDive();
@@ -756,65 +753,35 @@ const save = () => {
 
 // 潜行の途中状態（フロア/位置/HP/階キャッシュ）を保存＝アプリを完全に閉じても深度0からやり直しにならない
 // （途中で閉じる＝危機回避の抜け道を塞ぐ＝難易度維持）。Floor は JSON 化可能。街/死で自動クリア。
-const DIVE_KEY = "sekitsui.dive.v0";
-interface DiveSnapshot { depth: number; hp: number; inAbyss: boolean; player: Pos; floor: Floor; cache: [number, Floor][]; pursuerCount: number; turnsSinceFloor: number; setPieceCooldown?: number; quietDescents?: number; wanderTurns?: number; wanderCount?: number; }
 function saveDive(): void {
   try {
     if (mode === "dive" && floor && world.current?.alive) {
       const snap: DiveSnapshot = { depth: floor.depth, hp, inAbyss, player, floor, cache: [...floorCache.entries()], pursuerCount, turnsSinceFloor, setPieceCooldown, quietDescents, wanderTurns, wanderCount };
-      localStorage.setItem(DIVE_KEY, JSON.stringify(snap));
-    } else localStorage.removeItem(DIVE_KEY);
+      store.set(KEYS.dive, encodeDive("dive", snap));
+    } else store.remove(KEYS.dive);
   } catch { /* ignore */ }
 }
-function clearDive(): void { try { localStorage.removeItem(DIVE_KEY); } catch { /* ignore */ } }
-
-/** 後方互換（v0.165.0）：v0.164 以前に保存された盤面（DiveSnapshot/PortalSnapshot）の残響霧には所有ID src が無い。
- *  更新後に鎮魂しても echoPurifyCurse の `src==="echo"` 判定に一致せず旧残響霧が盤面に残るため、読込時（loadDive/loadPortal）に backfill する。
- *  ★安全性＝旧仕様の残響霧は必ず化石周囲 Chebyshev 半径1（ECHO_MIASMA_R）の固定形、かつ v0.164 の placeHazards は全化石の半径1を
- *  自然ハザード禁止にしていた＝この範囲の「src 無し miasma」は必ず残響由来＝自然霧を誤所有しない。current floor と cache 全件へ適用。
- *  既に src があれば no-op・冪等（新形式 v0.165 セーブには何もしない）。World/Fossil・SAVE_VERSION は変更しない（盤面状態のみ）。 */
-function backfillEchoMiasmaSrc(snap: DiveSnapshot): void {
-  const fix = (f: Floor | undefined | null): void => {
-    const ec = f?.echo;
-    if (!f || !ec || ec.kind !== "curse" || ec.purified || !f.hazards) return; // 未浄化の呪詛残響の盤面だけが対象
-    for (const h of f.hazards) {
-      if (h.kind === "miasma" && h.src === undefined && Math.max(Math.abs(h.x - ec.x), Math.abs(h.y - ec.y)) <= ECHO_MIASMA_R) h.src = "echo";
-    }
-  };
-  fix(snap.floor);
-  for (const entry of snap.cache ?? []) fix(entry?.[1]);
-}
+function clearDive(): void { try { store.remove(KEYS.dive); } catch { /* ignore */ } }
 
 // 帰還の扉（街側・一回だけ）：ボス撃破後に街へ戻ると、あの階の盤面（ボス討伐済み）を丸ごと
 // 「駐機」しておく。live な DiveSnapshot は街入場で破棄されるので、これは専用キーに退避＝
 // リロード/アプリ再起動でも生き残り、慰霊碑の扉から一度だけ同じ盤面へ戻れる。
-const PORTAL_KEY = "sekitsui.portal.v0";
 function parkPortal(): void {
   try {
     if (mode === "dive" && floor && world.current?.alive) {
       const snap: DiveSnapshot = { depth: floor.depth, hp, inAbyss, player: floor.returnDoor ? { ...floor.returnDoor } : player, floor, cache: [...floorCache.entries()], pursuerCount, turnsSinceFloor, setPieceCooldown, quietDescents, wanderTurns, wanderCount };
-      localStorage.setItem(PORTAL_KEY, JSON.stringify(snap));
+      store.set(KEYS.portal, encodeDive("portal", snap));
       world.town.returnPortal = { depth: floor.depth };
     }
   } catch { /* ignore＝盤面は失っても world フラグで深度だけは戻せる（保険） */ }
 }
 function loadPortal(): DiveSnapshot | null {
-  try {
-    const raw = localStorage.getItem(PORTAL_KEY); if (!raw) return null;
-    const s = JSON.parse(raw) as DiveSnapshot;
-    if (s && s.floor && s.player && typeof s.hp === "number" && Array.isArray(s.cache)) { backfillEchoMiasmaSrc(s); return s; } // v0.165：旧盤面の残響霧に src を補填
-  } catch { /* ignore */ }
-  return null;
+  try { const raw = store.get(KEYS.portal); return raw === null ? null : decodeDive("portal", raw); } catch { return null; }
 }
-function clearPortal(): void { try { localStorage.removeItem(PORTAL_KEY); } catch { /* ignore */ } world.town.returnPortal = null; }
+function clearPortal(): void { try { store.remove(KEYS.portal); } catch { /* ignore */ } world.town.returnPortal = null; }
 
 function loadDive(): DiveSnapshot | null {
-  try {
-    const raw = localStorage.getItem(DIVE_KEY); if (!raw) return null;
-    const s = JSON.parse(raw) as DiveSnapshot;
-    if (s && s.floor && s.player && typeof s.hp === "number" && Array.isArray(s.cache)) { backfillEchoMiasmaSrc(s); return s; } // v0.165：旧盤面の残響霧に src を補填
-  } catch { /* ignore */ }
-  return null;
+  try { const raw = store.get(KEYS.dive); return raw === null ? null : decodeDive("dive", raw); } catch { return null; }
 }
 
 // ---------- 状態 ----------
@@ -962,11 +929,11 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   echoMiasmaCount: () => (floor?.hazards ?? []).filter((h) => h.kind === "miasma" && h.src === "echo").length,
   naturalMiasmaCount: () => (floor?.hazards ?? []).filter((h) => h.kind === "miasma" && h.src !== "echo").length,
   saveDiveNow: () => { saveDive(); },                                      // 途中保存→再開後の所有維持の検証用
-  parkPortalNow: () => { parkPortal(); },                                  // 帰還の扉スナップショットを保存（PORTAL_KEY）
-  // v0.165 後方互換 E2E：loadDive/loadPortal は読込時に旧盤面の残響霧へ src を backfill する（実関数を通す）。
+  parkPortalNow: () => { parkPortal(); },                                  // 帰還の扉スナップショットを保存
+  // 保存→再読込の E2E：実 loadDive/loadPortal を通した盤面の霧を、残響由来と自然由来に分けて数える。
   miasmaOfSnap: (s: DiveSnapshot | null) => s?.floor ? { echo: (s.floor.hazards ?? []).filter((h) => h.kind === "miasma" && h.src === "echo").length, nat: (s.floor.hazards ?? []).filter((h) => h.kind === "miasma" && h.src !== "echo").length } : null,
-  loadDiveSnap: () => loadDive(),           // backfill 済みの DiveSnapshot を返す（旧形式→src 補填を検証）
-  loadPortalSnap: () => loadPortal(),       // backfill 済みの PortalSnapshot を返す
+  loadDiveSnap: () => loadDive(),           // 保存した潜行を実関数で読む
+  loadPortalSnap: () => loadPortal(),       // 保存した扉の盤面を実関数で読む
   resumeSnap: (s: DiveSnapshot | null) => { if (s) resumeDive(s); return mode; }, // 実 resumeDive で盤面へ復元
   getGold: () => world.current?.gold ?? 0,
   // ── P2-A（相棒/縁者の残響）E2E：化石を world.fossils＋floor.fossils に注入し（floor.echo は設定しない）、
@@ -7989,7 +7956,7 @@ const HELP_LEGEND =
 // ---------- セーブの書き出し/読み込み（M5・バックアップ＝クラウド無しPWAの命綱）----------
 function downloadText(name: string, text: string): boolean {
   try {
-    const blob = new Blob([text], { type: "application/json" });
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
@@ -7998,7 +7965,7 @@ function downloadText(name: string, text: string): boolean {
 }
 async function exportSave(): Promise<void> {
   busy = true;
-  const data = JSON.stringify(world);
+  const data = encodeWorld(world);
   const r = await sheet({
     text: `この世界（第${world.generation}世代・化石${world.fossils.length}件）をバックアップします。\nクリップボードにコピーするか、ファイルに保存して保管してください。\n機種変更や再インストールのとき「読み込む」に戻せば復元できます。`,
     meta: "セーブを書き出す",
@@ -8008,11 +7975,11 @@ async function exportSave(): Promise<void> {
   if (r.pick === 1) {
     let ok = false;
     try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(data); ok = true; } } catch { /* fall through */ }
-    if (!ok) ok = downloadText(`sekitsui-save-g${world.generation}.json`, data); // コピー不可ならファイルへ
+    if (!ok) ok = downloadText(`sekitsui-save-g${world.generation}.txt`, data); // コピー不可ならファイルへ
     await sheet({ text: ok ? "コピーしました（または保存しました）。メモ帳などに貼り付けて保管してください。" : "コピーできませんでした。別の方法（ファイル保存）をお試しください。", meta: "書き出し", options: ["閉じる"] });
     await exportSave();
   } else if (r.pick === 2) {
-    const ok = downloadText(`sekitsui-save-g${world.generation}.json`, data);
+    const ok = downloadText(`sekitsui-save-g${world.generation}.txt`, data);
     await sheet({ text: ok ? "ファイルに保存しました。" : "保存できませんでした。クリップボードへのコピーをお試しください。", meta: "書き出し", options: ["閉じる"] });
     await exportSave();
   }
@@ -8024,12 +7991,12 @@ async function importSave(): Promise<void> {
   if (r.pick !== 1) return;
   const text = (r.text ?? "").trim();
   if (!text) return;
-  let w: World;
-  try { w = migrateWorld(JSON.parse(text) as World); if (!Array.isArray(w.fossils) || typeof w.generation !== "number") throw new Error("shape"); }
-  catch { await sheet({ text: "読み込めませんでした。文字列が壊れているか、このゲームのセーブではない可能性があります。", meta: "読み込み失敗", options: ["閉じる"] }); return; }
+  const opened = openWorld(text); // 起動時と同じ判定（§6）。通らなければ何も書かない
+  if (opened.state !== "ok") { await sheet({ text: "このデータは読み込めません。文字列が壊れているか、この版のセーブではない可能性があります。\n今の世界は、そのまま残っています。", meta: "読み込み失敗", options: ["閉じる"] }); return; }
+  const w = opened.world;
   const c = await sheet({ text: `第${w.generation}世代・化石${w.fossils.length}件の世界を読み込みます。\n今の世界は上書きされ、元に戻せません。よろしいですか？`, meta: "復元の確認", options: ["いいえ", "はい、読み込む"] });
   if (c.pick !== 2) return;
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify(w)); clearDive(); localStorage.removeItem(PORTAL_KEY); } catch { /* ignore */ }
+  try { store.set(KEYS.world, encodeWorld(w)); clearDive(); store.remove(KEYS.portal); } catch { /* ignore */ }
   log("セーブを読み込んだ。世界を復元する……", "cue");
   location.reload(); // 再起動でクリーンに再初期化（タイトル→続きから）
 }
@@ -8809,7 +8776,7 @@ async function resetWorld() {
     options: ["いいえ", "はい、消す"],
   });
   if (r2.pick !== 2) return;
-  try { localStorage.removeItem(SAVE_KEY); localStorage.removeItem(PORTAL_KEY); } catch { /* ignore */ }
+  try { store.remove(KEYS.world); store.remove(KEYS.portal); } catch { /* ignore */ }
   clearDive();
   log("世界をまっさらに戻す……", "warn");
   location.reload(); // 再起動＝boot() が新規 World＋キャラ作成から走る（一時状態の取りこぼし無し）
@@ -9330,6 +9297,20 @@ async function titleScreen(): Promise<void> {
   await settingsSheet(); await titleScreen();              // 設定→タイトルへ戻る
 }
 
+/** 保存を止めた起動（§4）：知らせだけを出し、ゲームを始めない。出口は再読み込みだけ。 */
+async function haltScreen(b: Extract<BootResult, { state: "halt-newer" | "halt-backup" }>): Promise<never> {
+  for (;;) {
+    busy = true;
+    if (b.state === "halt-newer") {
+      await sheet({ text: "新しい版のデータです。アプリを更新してください。\n（データには触れていません）", meta: "起動できません", options: ["再読み込み"] });
+      location.reload();
+    } else {
+      const r = await sheet({ text: "前回のデータを読めず、退避もできませんでした。\n上書きを避けるため、ゲームを始めずに止めています。データを書き出して保管してから、再読み込みしてください。", meta: "起動できません", options: ["データを書き出す", "再読み込み"] });
+      if (r.pick === 1) downloadText("sekitsui-save-unreadable.txt", b.raw); else location.reload();
+    }
+  }
+}
+
 async function boot() {
   loadMutePref();
   loadBgmPref();
@@ -9339,6 +9320,12 @@ async function boot() {
   applyChrome();
   buildGridDom();
   updateStatus();
+  if (booted.state === "halt-newer" || booted.state === "halt-backup") await haltScreen(booted);
+  if (booted.state === "none" && hasLegacyWorld) {
+    busy = true;
+    await sheet({ text: "旧い版の世界は引き継がれません。新しい世界から始まります。\n（旧いデータは端末に残っています）", meta: "お知らせ", options: ["閉じる"] });
+    busy = false;
+  }
   await titleScreen(); // 起動はまずタイトルへ（続きから／新しい物語／設定）。本体はここから分岐。
 }
 void boot();

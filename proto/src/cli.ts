@@ -1,15 +1,15 @@
 // 対話型CLI：ゲームフロー（game.ts）を端末IOで動かす薄いシェル
 // 実行: node --experimental-strip-types src/cli.ts [--seed N] [--new]
-// オートセーブ: save/world.json
+// オートセーブ: save/world.v1.txt（--new は既存のセーブを world.v1.bak-N.txt へ複写してから始める）
 
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
 import { loadContent } from "./content-node.ts";
-import { saveWorld, loadWorld } from "./persist-node.ts";
+import { saveWorld, loadWorld, backupWorld } from "./persist-node.ts";
 import { makeRng, type Rng } from "./rng.ts";
-import { newWorld, migrateWorld } from "./world.ts";
+import { newWorld } from "./world.ts";
 import { runGame, type GameIO } from "./game.ts";
 import type { World } from "./types.ts";
 
@@ -18,16 +18,24 @@ const seedArg = args.includes("--seed") ? Number(args[args.indexOf("--seed") + 1
 const forceNew = args.includes("--new");
 // ⚠ `new URL(...).pathname` は percent-encode されたままなので、非ASCII パス（例：日本語ディレクトリ配下）だと
 //    `%E3%82%A2...` という別ディレクトリを実際に作ってセーブを書いてしまう。fileURLToPath で必ず実パスへ解く。
-const SAVE_PATH = fileURLToPath(new URL("../save/world.json", import.meta.url));
+const SAVE_PATH = fileURLToPath(new URL("../save/world.v1.txt", import.meta.url));
 
 const db = loadContent();
 const say = (s = "") => console.log(s);
 
+/** セーブを読めない・退避できないときは、何も書かずに止まる。 */
+function orStop<T>(what: string, f: () => T): T {
+  try { return f(); }
+  catch (e) { console.error(`${what}（${(e as Error).message}）。ファイルは変えていません。`); process.exit(1); }
+}
+
 let world: World;
 if (!forceNew && existsSync(SAVE_PATH)) {
-  world = migrateWorld(loadWorld(SAVE_PATH));
+  world = orStop("セーブを読み込めません", () => loadWorld(SAVE_PATH));
   say(`（前回の世界を読み込んだ：第${world.generation}世代 / 化石${world.fossils.length}件）`);
 } else {
+  const bak = orStop("前のセーブを退避できません", () => backupWorld(SAVE_PATH));
+  if (bak) say(`（前の世界を退避した：${bak}）`);
   world = newWorld(seedArg ?? Date.now() % 2147483647);
   say("（新しい世界が生まれた）");
 }
