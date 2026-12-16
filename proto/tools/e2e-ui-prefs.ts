@@ -21,6 +21,7 @@ import { dirname, join, extname } from "node:path";
 import { newWorld, createCharacter, fossilizeCurrent } from "../src/world.ts";
 import { forgeItem, itemByName } from "../src/items.ts";
 import { SPELLS } from "../src/spells.ts";
+import { KEYS, encodeWorld } from "../src/save-format.ts";
 import type { World } from "../src/types.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -29,7 +30,7 @@ const SHOTS = join(__dirname, "shots2", "prefs");
 mkdirSync(SHOTS, { recursive: true });
 const EXEC = process.env.EXEC || "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
 const PORT = +(process.env.PORT || 8793);
-const SAVE_KEY = "sekitsui.world.v0";
+const SAVE_KEY = KEYS.world;
 const { chromium } = await import("playwright");
 const MIME: Record<string, string> = { ".html": "text/html", ".js": "application/javascript", ".json": "application/json", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json" };
 const server = createServer(async (req, res) => {
@@ -68,14 +69,14 @@ function agedWorld(loaded = false): string {
     ch.traits = ["守護者:第7世代の門", "悼んだ者:ミラ・片目", "奇癖:深みで独り言が増えた", "継承:片目の長剣"];
   }
   w.current = ch;
-  return JSON.stringify(w);
+  return encodeWorld(w);
 }
 /** 新規世界（化石ゼロ）＝来歴は出さないことの確認用。 */
 function freshWorld(): string {
   const w: World = newWorld(3); w.difficulty = "normal";
   const ch = createCharacter(w, "はじまりの者", "wanderer", { relation: "none" });
   w.current = ch;
-  return JSON.stringify(w);
+  return encodeWorld(w);
 }
 
 async function main() {
