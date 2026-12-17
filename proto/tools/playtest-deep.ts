@@ -11,6 +11,7 @@ import { newWorld, createCharacter } from "../src/world.ts";
 import { genFloor } from "../src/dungeon.ts";
 import { maxHp } from "../src/progression.ts";
 import { SPELLS } from "../src/spells.ts";
+import { KEYS, encodeDive, encodeWorld } from "../src/save-format.ts";
 import type { World } from "../src/types.ts";
 
 const { chromium } = await import("playwright");
@@ -19,8 +20,8 @@ const WEB_DIR = join(__dirname, "..", "web");
 const EXEC = process.env.EXEC || "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
 const PORT = +(process.env.PORT || 8751);
 const STEPS = +(process.env.STEPS || 700);
-const SAVE_KEY = "sekitsui.world.v0";
-const DIVE_KEY = "sekitsui.dive.v0";
+const SAVE_KEY = KEYS.world;
+const DIVE_KEY = KEYS.dive;
 const ALL_SPELLS = SPELLS.map((s) => s.key);
 
 const MIME: Record<string, string> = { ".html": "text/html", ".js": "application/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json" };
@@ -44,7 +45,7 @@ function buildInjection(seed: number, depth: number, diff: string, loadout: stri
   w.current = ch;
   const floor = genFloor(w, depth, abyss ? { abyss: true } : undefined);
   const snap = { depth, hp: maxHp(ch), inAbyss: abyss, player: { x: floor.stairsUp.x, y: floor.stairsUp.y }, floor, cache: [] as any[], pursuerCount: 0, turnsSinceFloor: 0, setPieceCooldown: 0, quietDescents: 0 };
-  return { world: JSON.stringify(w), dive: JSON.stringify(snap) };
+  return { world: encodeWorld(w), dive: encodeDive("dive", snap) };
 }
 
 function mkRnd(seed: number) { let s = seed >>> 0; return () => { s |= 0; s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }

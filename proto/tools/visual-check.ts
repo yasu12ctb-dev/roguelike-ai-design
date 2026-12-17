@@ -12,6 +12,7 @@ import { newWorld, createCharacter } from "../src/world.ts";
 import { genFloor } from "../src/dungeon.ts";
 import { maxHp } from "../src/progression.ts";
 import { SPELLS } from "../src/spells.ts";
+import { KEYS, encodeDive, encodeWorld } from "../src/save-format.ts";
 import type { World } from "../src/types.ts";
 
 const { chromium } = await import("playwright");
@@ -21,7 +22,7 @@ const SHOTS = join(__dirname, "shots2", "visual");
 mkdirSync(SHOTS, { recursive: true });
 const EXEC = process.env.EXEC || "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
 const PORT = +(process.env.PORT || 8761);
-const SAVE_KEY = "sekitsui.world.v0", DIVE_KEY = "sekitsui.dive.v0";
+const SAVE_KEY = KEYS.world, DIVE_KEY = KEYS.dive;
 
 const MIME: Record<string, string> = { ".html": "text/html", ".js": "application/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json" };
 const server = createServer(async (req, res) => {
@@ -33,7 +34,7 @@ function townWorld(seed: number): string { // 街にいる（dive なし）世�
   const w: World = newWorld(seed); w.difficulty = "normal";
   const ch = createCharacter(w, "視覚検証者", "wanderer", { relation: "none" });
   ch.level = 20; ch.gold = 300; w.current = ch;
-  return JSON.stringify(w);
+  return encodeWorld(w);
 }
 function deepWorldAndDive(seed: number, depth: number, abyss: boolean): { world: string; dive: string } {
   const w: World = newWorld(seed); w.difficulty = "normal";
@@ -42,7 +43,7 @@ function deepWorldAndDive(seed: number, depth: number, abyss: boolean): { world:
   ch.spells = SPELLS.map((s) => s.key); ch.loadout = ch.spells.slice(0, 10); ch.depth = depth; w.current = ch;
   const floor = genFloor(w, depth, abyss ? { abyss: true } : undefined);
   const snap = { depth, hp: maxHp(ch), inAbyss: abyss, player: { x: floor.stairsUp.x, y: floor.stairsUp.y }, floor, cache: [], pursuerCount: 0, turnsSinceFloor: 0 };
-  return { world: JSON.stringify(w), dive: JSON.stringify(snap) };
+  return { world: encodeWorld(w), dive: encodeDive("dive", snap) };
 }
 
 async function main() {

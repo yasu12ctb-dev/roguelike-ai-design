@@ -446,25 +446,9 @@ const shrink = await page.evaluate(() => {
 });
 ok("⑲P2-E 鎮魂で次回潜行の霧が縮む（alien28→weathered8）", shrink.big === 28 && shrink.small === 8, JSON.stringify(shrink));
 
-// 後方互換テストの共通：v0.164 相当の盤面（残響霧 weathered=半径1＋距離2の自然霧）を仕込む。
-const setupCurseSave = () => page.evaluate(() => {
-  const t = (window).__hazTest;
-  t.forceDive();
-  t.clearEchoFossils(); t.clearMons(); t.clearHaz();
-  for (let dx = -5; dx <= 5; dx++) for (let dy = -5; dy <= 5; dy++) t.setTile(dx, dy, 1);
-  t.setStairs(9, 9, 9, -9);
-  t.spawnEcho("curse", "loss", 0, -2, { stage: "weathered" }); // v0.164 は常に半径1
-  t.putHaz(2, -2, "miasma"); // 自然霧（echo+(2,0)=距離2＝半径1の外）
-});
-const stripSrcInKey = (key) => page.evaluate((k) => {
-  const raw = JSON.parse(localStorage.getItem(k));
-  const strip = (f) => (f?.hazards || []).forEach((h) => { if (h.kind === "miasma") delete h.src; });
-  strip(raw.floor); (raw.cache || []).forEach((e) => strip(e[1]));
-  localStorage.setItem(k, JSON.stringify(raw)); // 旧v0.164形式化（残響霧に src なし）
-}, key);
 const reloadReady = async (hook) => { await page.reload({ waitUntil: "domcontentloaded" }); await page.waitForFunction((h) => !!(window).__hazTest?.[h], hook); };
 
-// ⑳ P2-E（新形式・保存→再読込→再開）：v0.165 セーブは src が維持され、再開後に選択浄化が効く。
+// ⑳ P2-E（保存→再読込→再開）： src が維持され、再開後に選択浄化が効く。
 await page.evaluate(() => {
   const t = (window).__hazTest;
   t.forceDive();
@@ -478,7 +462,7 @@ await page.evaluate(() => {
 await reloadReady("loadDiveSnap");
 const newFmt = await page.evaluate(() => {
   const t = (window).__hazTest;
-  const snap = t.loadDiveSnap();          // 実 loadDive（backfill は no-op＝src 既存）
+  const snap = t.loadDiveSnap();          // 実 loadDive
   const inSnap = t.miasmaOfSnap(snap);
   t.resumeSnap(snap);                     // 実 resumeDive
   const ar = { echo: t.echoMiasmaCount(), nat: t.naturalMiasmaCount() };
@@ -487,38 +471,31 @@ const newFmt = await page.evaluate(() => {
 });
 ok("⑳P2-E 新形式：保存→再読込→再開で src 維持・選択浄化（24/1→浄化0/1）", newFmt.inSnap.echo === 24 && newFmt.inSnap.nat === 1 && newFmt.ar.echo === 24 && newFmt.ar.nat === 1 && newFmt.ap.echo === 0 && newFmt.ap.nat === 1, JSON.stringify(newFmt));
 
-// ㉑ P2-E（後方互換・旧v0.164 DiveSnapshot）：src 無しの旧残響霧を loadDive が backfill→鎮魂で残響霧だけ消え自然霧は残る。
-await setupCurseSave();
-await page.evaluate(() => (window).__hazTest.saveDiveNow());
-await stripSrcInKey("sekitsui.dive.v0");
-await reloadReady("loadDiveSnap");
-const oldDive = await page.evaluate(() => {
+// ㉑ P2-E（帰還の扉・保存→再読込→再開）：扉の盤面でも src が維持され、選択浄化が効く。
+//   旧 v0.164 盤面への補填（旧㉑㉒）は、旧い盤面が新形式に存在しないので廃止（段階1・1a）。
+await page.evaluate(() => {
   const t = (window).__hazTest;
-  const snap = t.loadDiveSnap();          // 実 loadDive＝旧盤面へ src を backfill
-  const inSnap = t.miasmaOfSnap(snap);
-  t.resumeSnap(snap);
-  t.purifyCurse();
-  return { inSnap, ap: { echo: t.echoMiasmaCount(), nat: t.naturalMiasmaCount() } };
+  t.forceDive();
+  t.clearEchoFossils(); t.clearMons(); t.clearHaz();
+  for (let dx = -5; dx <= 5; dx++) for (let dy = -5; dy <= 5; dy++) t.setTile(dx, dy, 1);
+  t.setStairs(9, 9, 9, -9);
+  t.spawnEcho("curse", "loss", 0, -2, { stage: "weathered" });
+  t.putHaz(2, -2, "miasma"); // 自然霧（半径1の外）
+  t.parkPortalNow();
 });
-ok("㉑P2-E 旧v0.164 Dive：backfill→鎮魂で残響霧のみ消え自然霧は残る（8/1→0/1）", oldDive.inSnap.echo === 8 && oldDive.inSnap.nat === 1 && oldDive.ap.echo === 0 && oldDive.ap.nat === 1, JSON.stringify(oldDive));
-
-// ㉒ P2-E（後方互換・旧v0.164 PortalSnapshot）：帰還の扉スナップショットも loadPortal が backfill する。
-await setupCurseSave();
-await page.evaluate(() => (window).__hazTest.parkPortalNow());
-await stripSrcInKey("sekitsui.portal.v0");
 await reloadReady("loadPortalSnap");
-const oldPortal = await page.evaluate(() => {
+const portalFmt = await page.evaluate(() => {
   const t = (window).__hazTest;
-  const snap = t.loadPortalSnap();        // 実 loadPortal＝旧盤面へ src を backfill
+  const snap = t.loadPortalSnap();        // 実 loadPortal
   const inSnap = t.miasmaOfSnap(snap);
   t.resumeSnap(snap);
   t.purifyCurse();
   return { inSnap, ap: { echo: t.echoMiasmaCount(), nat: t.naturalMiasmaCount() } };
 });
-ok("㉒P2-E 旧v0.164 Portal：backfill→鎮魂で選択浄化（8/1→0/1）", oldPortal.inSnap.echo === 8 && oldPortal.inSnap.nat === 1 && oldPortal.ap.echo === 0 && oldPortal.ap.nat === 1, JSON.stringify(oldPortal));
+ok("㉑P2-E 扉：保存→再読込→再開で src 維持・選択浄化（8/1→0/1）", portalFmt.inSnap.echo === 8 && portalFmt.inSnap.nat === 1 && portalFmt.ap.echo === 0 && portalFmt.ap.nat === 1, JSON.stringify(portalFmt));
 
 // ── P2-D（山場連結）㉓〜㉘：実 fossilScene を bump で駆動し、選択肢・浄化・enrage・二重付与・deathManner・非curse負分岐を検証。──
-await drainSheets(); await reachDive(); // ㉒ の reload/resume 後に残るシート/状態を掃除し、dive を確定してから P2-D へ。
+await drainSheets(); await reachDive(); // ㉑ の reload/resume 後に残るシート/状態を掃除し、dive を確定してから P2-D へ。
 // 山場サイトを仕込み、bump で fossilScene を開いてボタン群を読む共通手順。
 async function openSetpiece(opts) {
   await drainSheets(); // 直前テストのシートが残っていれば閉じてから（busy 詰まり防止）

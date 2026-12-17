@@ -9,6 +9,7 @@ import { chromium } from "playwright";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join, extname } from "node:path";
+import { KEYS } from "../src/save-format.ts"; // 実行は node --experimental-strip-types
 
 const WEB_DIR = decodeURIComponent(new URL("../web/", import.meta.url).pathname);
 // 版数は **ソース（APP_VERSION）から読む**。ここに版数を書き写すと、バンプのたびに黙って腐る
@@ -147,14 +148,14 @@ ls = await labels();
 ok("S5b 出力せず閉じると設定へ戻る", ls.some((l) => /セーブを書き出す/.test(l)), `n=${ls.length}`);
 
 // ---- ④ save-import の確認画面で cancel（実行しない） -----------------------
-const worldBefore = await page.evaluate(() => localStorage.getItem("sekitsui.world.v0"));
+const worldBefore = await page.evaluate((k) => localStorage.getItem(k), KEYS.world);
 await clickLabel(/セーブを読み込む/);
 await page.waitForTimeout(450);
 ok("S6 save-import が開く", (await labels()).length > 0);
 for (let i = 0; i < 3 && !(await labels()).some((l) => /セーブを読み込む/.test(l)); i++) {
   await clickLabel(/やめる|閉じる|戻る/); await page.waitForTimeout(400);
 }
-const worldAfterImport = await page.evaluate(() => localStorage.getItem("sekitsui.world.v0"));
+const worldAfterImport = await page.evaluate((k) => localStorage.getItem(k), KEYS.world);
 ok("S6b cancel でセーブが変わらない", worldBefore === worldAfterImport);
 
 // ---- ④ world-reset の確認画面で cancel（実行しない） -----------------------
@@ -168,7 +169,7 @@ for (let i = 0; i < 3; i++) {
   if (cur.some((l) => /世界を最初からやり直す/.test(l))) break;
   await clickLabel(/やめる|閉じる|戻る/); await page.waitForTimeout(400);
 }
-const worldAfterReset = await page.evaluate(() => localStorage.getItem("sekitsui.world.v0"));
+const worldAfterReset = await page.evaluate((k) => localStorage.getItem(k), KEYS.world);
 ok("S7b cancel で世界が消えない", worldBefore === worldAfterReset);
 
 // ---- ③ 「閉じる」で無処理終了／× でも同じ ----------------------------------

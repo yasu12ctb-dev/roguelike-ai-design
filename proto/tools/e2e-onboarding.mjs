@@ -16,6 +16,7 @@ import { chromium } from "playwright";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join, extname } from "node:path";
+import { KEYS, encodeWorld, openWorld } from "../src/save-format.ts"; // 実行は node --experimental-strip-types
 
 const WEB_DIR = decodeURIComponent(new URL("../web/", import.meta.url).pathname); // 非ASCII パス（例：日本語ディレクトリ）でも readFile が解決できるよう decode（ASCII は no-op）
 const PORT = 43700 + Math.floor(Math.random() * 900);
@@ -37,7 +38,7 @@ const results = [];
 const ok = (name, cond, extra = "") => { results.push({ name, pass: !!cond, extra }); console.log(`${cond ? "✅" : "❌"} ${name}${extra ? "  " + extra : ""}`); };
 const note = (msg) => { console.log(`ℹ️  ${msg}`); };
 
-const SAVE_KEY = "sekitsui.world.v0";
+const SAVE_KEY = KEYS.world;
 const url = `http://localhost:${PORT}/`;
 
 const browser = await chromium.launch({ headless: true, executablePath: EXEC, args: ["--no-sandbox"] });
@@ -110,7 +111,8 @@ async function getLogs(page) {
   return page.evaluate(() => [...document.querySelectorAll("#log > div")].map((d) => ({ text: d.textContent || "", cls: d.className || "" })));
 }
 async function readFlags(page) {
-  return page.evaluate((k) => { try { const w = JSON.parse(localStorage.getItem(k) || "null"); return w?.flags ?? null; } catch { return null; } }, SAVE_KEY);
+  const o = openWorld((await page.evaluate((k) => localStorage.getItem(k), SAVE_KEY)) ?? "");
+  return o.state === "ok" ? o.world.flags ?? null : null;
 }
 const countText = (logs, text) => logs.filter((l) => l.text === text).length;
 
@@ -308,15 +310,14 @@ ok("ctxA：例外・console.error ゼロ", A.errors.length === 0, A.errors.slice
 //   これは「PR4以前からの既存セーブが二度と guide_active を得ない」という実際の挙動を正確に模している。
 // ============================================================
 const B = await newPage();
-await B.page.evaluate((raw) => {
-  try {
-    localStorage.clear();
-    localStorage.setItem("sekitsui.dbg", "1");
-    const w = JSON.parse(raw);
-    w.flags = (w.flags || []).filter((f) => !String(f).startsWith("guide_"));
-    localStorage.setItem("sekitsui.world.v0", JSON.stringify(w));
-  } catch (e) { throw e; }
-}, savedWorldAtTown);
+const opened = openWorld(savedWorldAtTown ?? "");
+if (opened.state !== "ok") throw new Error("街到着直後のセーブが読めない");
+opened.world.flags = (opened.world.flags || []).filter((f) => !String(f).startsWith("guide_"));
+await B.page.evaluate(({ k, raw }) => {
+  localStorage.clear();
+  localStorage.setItem("sekitsui.dbg", "1");
+  localStorage.setItem(k, raw);
+}, { k: SAVE_KEY, raw: encodeWorld(opened.world) });
 await B.page.goto(url, { waitUntil: "domcontentloaded" });
 await B.page.waitForTimeout(400);
 const flagsLegacy = await readFlags(B.page);

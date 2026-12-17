@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join, extname } from "node:path";
 import { newWorld, createCharacter } from "../src/world.ts";
+import { KEYS, encodeWorld } from "../src/save-format.ts";
 import type { World } from "../src/types.ts";
 
 const { chromium } = await import("playwright");
@@ -19,8 +20,8 @@ const WEB_DIR = join(__dirname, "..", "web");
 const EXEC = process.env.EXEC || "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
 const PORT = +(process.env.PORT || 8771);
 const SEEDS = (process.env.SEEDS || "11,23,37,52,68").split(",").map((s) => +s);
-const SAVE_KEY = "sekitsui.world.v0";
-const DIVE_KEY = "sekitsui.dive.v0";
+const SAVE_KEY = KEYS.world;
+const DIVE_KEY = KEYS.dive;
 const NOBLE_RE = /家令|廷臣|客分|客人|謁見|統治者|宮廷|館|大命|系譜|戴|領主|英雄譜|専属|覇者/;
 
 const MIME: Record<string, string> = { ".html": "text/html", ".js": "application/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json" };
@@ -34,7 +35,7 @@ function clearedTownWorld(seed: number, diff: string): string {
   w.difficulty = diff as any; w.ascended = 1; w.manorUnlocked = true; w.homeUnlocked = true; w.questsDone = 12;
   const ch = createCharacter(w, "宮廷検証者", "wanderer", { relation: "none" });
   ch.level = 50; ch.gold = 2000; ch.stats = { body: 16, power: 14, reason: 14, heart: 14 }; w.current = ch;
-  return JSON.stringify(w);
+  return encodeWorld(w);
 }
 
 // 歩行可能（dive 門 "gate" は潜行に落ちるので除外・noble/ngate は解禁前提）。doors は目標として別途扱う。
