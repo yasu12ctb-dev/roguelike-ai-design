@@ -103,6 +103,10 @@ export function normalTarget(depth: number, mods: DifficultyMods, opts?: { abyss
 export interface SpawnTally { want: number; placed: number; noSpace: number; capped: number }
 export type SpawnReport = Partial<Record<"normal" | "fodder" | "escort" | "elite" | "gate" | "lord", SpawnTally>>;
 
+/** 宝箱の数の、乱数で決まる前の部分（半分の確率で1つ増える）。武具の量（loot.ts）が平均の数を出すのにも使う。 */
+export function baseChests(w: number, h: number, depth: number): number {
+  return Math.max(2, Math.round((w * h) / 1300)) + Math.min(depth >> 4, 2);
+}
 export function monsterHardcap(depth: number, mods: DifficultyMods): number {
   if (mods === EASY_MODS) return MONSTER_HARDCAP;
   return MONSTER_HARDCAP + Math.min(20, Math.max(0, depth - 20));
@@ -622,7 +626,7 @@ export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; 
 
   // ---------- 宝箱配置（深いほど少し増える。入口から離して＝奥/行き止まりに置く） ----------
   // 宝箱も面積に追従（拡張に合わせ増やす）。最小2＋深度の僅かな上乗せ。d1≈2-3 / d50≈7-8。
-  const chestCount = Math.max(2, Math.round((W * H) / 1300)) + Math.min(depth >> 4, 2) + (rng.next() < 0.5 ? 1 : 0);
+  const chestCount = baseChests(W, H, depth) + (rng.next() < 0.5 ? 1 : 0);
   for (let i = 0; i < chestCount; i++) {
     const p = randomFloorAway(floor, rng, stairsUp, 6);
     if (p) floor.chests.push({ id: `c${depth}_${i}`, x: p.x, y: p.y, opened: false });
