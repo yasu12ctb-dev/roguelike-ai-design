@@ -4,6 +4,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { genFloor, isBossDepth, monsterHardcap, normalTarget, requiredSlots, type SpawnReport } from "../src/dungeon.ts";
 import { diffMods } from "../src/difficulty.ts";
 import { packFloor, unpackFloor } from "../src/save-format.ts";
@@ -21,23 +22,60 @@ const ok = (c: boolean, m: string) => {
 };
 
 // ---------- I9：主の階の判定は dungeon.ts の定義だけ ----------
-// 「8／10 で割った余り」「8／10 以上」の全出現を、ファイルごとの許可数と照合する（行頭からのコメントは除く）。増えたら、主の階の判定でないことを確かめてから表を直す。
-const PERIOD = /%\s*(?:8|10|SEGMENT_LEN)\b|>=\s*(?:8|10|SEGMENT_LEN)\b/g;
-const PERIOD_ALLOW: Record<string, [number, string]> = {
-  "src/dungeon.ts": [5, "isBossDepth の2つ・isGateDepth の1つ・8方向の薙ぎ2つ"],
-  "src/web/main.ts": [2, "縁の等級の点数・崩れる床が出る深度"],
-  "tools/e2e-burst.mjs": [1, "予告マスの数"],
-  "tools/sim-weapons.ts": [1, "8方向の薙ぎ"],
-  "tools/stage1-frame-check.ts": [3, "旧い8階の式（比較用）2つ・主の階の期待値"],
+// 式を構文木から1つずつ読み、下の表の「ファイル・式・件数」と照合する（コメントは構文木に入らない）。表に無い式は、書き方によらず落ちる。
+//   src＝余りを取る式の全部（右辺が `.length` のものだけ除く）と、7〜10 か SEGMENT_LEN との比較の全部。周期は余りが無いと書けないので、値を別名の定数にしても前者で見つかる。
+//   tools＝8・10・SEGMENT_LEN の余りと、「8以上・10以上」（`> 7`・`> 9` と左右を入れ替えた形を含む）。
+// 落ちたら、主の階の判定でないことを確かめてから、用途を添えて表へ足す。
+type Uses = Record<string, [number, string]>;
+const FORMULAS: Record<string, Uses> = {
+  "src/dungeon.ts": {
+    "depth >= SEGMENT_LEN": [1, "isBossDepth"], "depth % SEGMENT_LEN": [2, "isBossDepth・isGateDepth"],
+    "depth < 10": [1, "経路の見張りの数"], "off <= 8": [1, "経路から探す距離"], "depth > 8": [1, "帯（中層）"],
+    "(i + 7) % 8": [1, "8方向の薙ぎ"], "(i + 1) % 8": [1, "8方向の薙ぎ"], "cur % W": [3, "マスの座標"], "i % f.w": [1, "マスの座標"],
+    "m.slowed % 2": [1, "鈍りの1手おき"], "(m.bigShape ?? 0) % 3": [1, "大技の形の巡回"],
+  },
+  "src/web/main.ts": {
+    "depth >= 8": [1, "崩れる床が出る深度"], "depth <= 8": [1, "BAND_OF の帯"], "depth >= 9": [1, "帯（中層）の色"], "k.minDepth >= 9": [1, "帯の名前"],
+    "score >= 8": [1, "縁の等級の点数"], "i < 8": [1, "出会う相手の引き直し"], "i <= 9": [1, "歩数の繰り返し"],
+    "floatSeq++ % 3": [1, "浮かぶ数字の位置"], "Date.now() % 2147483647": [1, "新しい世界の seed"], "(x * 7 + y * 13) % 3": [1, "床の模様"],
+    "g % n": [1, "宮廷の闘士の選択"], "(g + 1) % n": [1, "宮廷の闘士の選択"], "++mendTick % MEND_EVERY": [1, "遺物の回復"],
+    "turnsSinceFloor % RELIC_PURSUER_EVERY": [1, "追手の間隔"], "wanderTurns % WANDER_EVERY": [1, "増援の間隔"], "mi % floor.w": [1, "マスの座標"],
+    "(r.pick - 1 + 4) % 4": [1, "ステータスの選択"], "ch.level % LEARN_EVERY": [1, "術を覚えるレベル"], "i % 2": [1, "デバッグのステータス配分"],
+  },
+  "src/cli.ts": { "Date.now() % 2147483647": [1, "新しい世界の seed"] },
+  "src/golden.ts": { "turn % 3": [1, "試験の動き"], "(turn >> 1) % 3": [1, "試験の動き"], "i < 8": [1, "繰り返し"], "i % 5": [1, "試験の品の抽選"], "gen < 8": [1, "繰り返し"] },
+  "src/item-check.ts": { "depth <= 7": [1, "薙刀が出ない深度の検査"] },
+  "src/save-format.ts": { "t > 9": [1, "1桁のタイル"] },
+  "src/variation.ts": { "depth <= 8": [1, "depthBand の帯"] },
+  "tools/e2e-burst.mjs": { "s1.dom >= 8": [1, "予告マスの数"] },
+  "tools/sim-weapons.ts": { "(ci + off + 8) % 8": [1, "8方向の薙ぎ"] },
+  "tools/stage1-frame-check.ts": { "d >= 8": [1, "旧い8階の式（比較用）"], "d % 8": [1, "旧い8階の式（比較用）"], "depth >= 10": [1, "主の階の期待値"] },
 };
-function files(dir: string): string[] { return readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? files(p) : /\.(ts|mjs)$/.test(n) ? [p] : []; }); }
-for (const p of [...files(join(ROOT, "src")), ...files(join(ROOT, "tools"))]) {
-  const rel = relative(ROOT, p).replaceAll("\\", "/");
-  if (rel === "tools/stage1-frame-mutation.ts") continue; // わざと壊す文字列を持つ
-  const code = readFileSync(p, "utf-8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n").replace(/(^|\s)\/\/ .*$/gm, "$1");
-  const n = [...code.matchAll(PERIOD)].length, want = PERIOD_ALLOW[rel]?.[0] ?? 0;
-  ok(n === want, `I9 ${rel}: 8／10 の周期に見える式が ${n} 件（許可は ${want} 件${PERIOD_ALLOW[rel] ? `＝${PERIOD_ALLOW[rel][1]}` : ""}）`);
+const K = ts.SyntaxKind, MOD = new Set([K.PercentToken, K.PercentEqualsToken]);
+const COMPARE = new Set([K.GreaterThanEqualsToken, K.GreaterThanToken, K.LessThanEqualsToken, K.LessThanToken, K.EqualsEqualsToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsToken, K.ExclamationEqualsEqualsToken]);
+function formulas(path: string, inSrc: boolean): Map<string, number> {
+  const sf = ts.createSourceFile(path, readFileSync(path, "utf-8"), ts.ScriptTarget.Latest, true), seen = new Map<string, number>();
+  const visit = (n: ts.Node): void => {
+    if (ts.isBinaryExpression(n)) {
+      const op = n.operatorToken.kind, l = n.left.getText(sf), r = n.right.getText(sf), period = /^(8|10|SEGMENT_LEN)$/, near = /^(7|8|9|10|SEGMENT_LEN)$/, below = /^(7|9)$/;
+      const hit = MOD.has(op) ? (inSrc ? !/\.length$/.test(r) : period.test(r))
+        : COMPARE.has(op) && (inSrc ? near.test(l) || near.test(r)
+          : op === K.GreaterThanEqualsToken ? period.test(r) : op === K.GreaterThanToken ? below.test(r) : op === K.LessThanEqualsToken ? period.test(l) : op === K.LessThanToken && below.test(l));
+      if (hit) { const t = n.getText(sf).replace(/\s+/g, " "); seen.set(t, (seen.get(t) ?? 0) + 1); }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return seen;
 }
+function files(dir: string): string[] { return readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? files(p) : /\.(ts|mjs)$/.test(n) ? [p] : []; }); }
+const scanned = new Set<string>();
+for (const p of [...files(join(ROOT, "src")), ...files(join(ROOT, "tools"))]) {
+  const rel = relative(ROOT, p).replaceAll("\\", "/"), seen = formulas(p, rel.startsWith("src/")), allow = FORMULAS[rel] ?? {};
+  scanned.add(rel);
+  for (const f of new Set([...Object.keys(allow), ...seen.keys()])) ok((seen.get(f) ?? 0) === (allow[f]?.[0] ?? 0), `I9 ${rel}: 「${f}」が ${seen.get(f) ?? 0} 件（許可は ${allow[f] ? `${allow[f][0]} 件＝${allow[f][1]}` : "0 件"}）`);
+}
+for (const rel of Object.keys(FORMULAS)) ok(scanned.has(rel), `I9 ${rel}: 表にあるファイルが無い`);
 
 // ---------- I13①：目標数の式 ----------
 const oldSlots = (d: number) => (d >= 8 && d % 8 === 0 ? 1 : 0); // v0.176.0 まで

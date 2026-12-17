@@ -962,6 +962,8 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   descendFloor: () => { if (floor) enterFloor(floor.depth + 1, false); return floor?.depth ?? null; }, // ㉕：実 enterFloor で新フロア（新 floor.fossils／新 fe）へ降りる
   // Phase A（A1〜A4）E2E：節目の層の予告・初視認の告知・バナー副題・主の曲を読む／任意深度へ実 enterFloor で入る。
   gotoDepth: (d: number) => { enterFloor(d, true); return floor?.depth ?? null; },
+  gotoAbyss: () => { enterFloor(ABYSS_DEPTH, true, true); return inAbyss; }, // 先見 E2E：奉献の階
+  floorLords: (d: number) => genFloor(world, d).monsters.filter((m) => m.boss === "area" || m.boss === "gate").map((m) => m.boss), // 先見 E2E：告げた内容を実際の階と比べる
   openDownPrompt: () => { void stairsPrompt("down"); }, // A1 E2E：下り階段の確認シートを実関数で開く
   resetBgmLog: () => resetBgmSceneLog(), // A4 E2E：場面の切り替え回数を1経路ごとに数える
 
@@ -6577,15 +6579,21 @@ function adjacentSpotToward(t: Monster): Pos | null {
 }
 
 /** 先見（識・v0.130.0）：次の階を genFloor で一時生成して読み捨て（world/rng を汚さない）、気配を要約表示。
- *  深淵帯（inAbyss）では底が読めない。1フロア1回制限は不要（cost が抑止）。 */
-async function foresightScene(ch: Character): Promise<void> {
-  if (!floor) return;
+ *  深淵帯（inAbyss）では底が読めない。1フロア1回制限は不要（cost が抑止）。
+ *  読める範囲は深度50の階まで。それより下は読まずに false を返す＝別の階の気配を告げない。術は false のとき代償も手番も取らない。 */
+async function foresightScene(): Promise<boolean> {
+  if (!floor) return false;
   if (inAbyss) {
     log("先見――だが、底の気配は読めない。深淵はただ、暗い。", "warn");
     await sheet({ text: "深淵帯。この下に階段はなく、気配は闇に呑まれて読めない。", meta: "先見", options: ["戻る"] });
-    return;
+    return true;
   }
-  const nd = Math.min(ABYSS_DEPTH, floor.depth + 1);
+  const nd = floor.depth + 1;
+  if (nd > ABYSS_DEPTH) {
+    log("先見――だが、この下は深すぎて、気配を読めない。", "dim");
+    await sheet({ text: "この下は、先見の届かない深さだ。気配は何も返ってこない。", meta: "先見", options: ["戻る"] });
+    return false;
+  }
   const nf = genFloor(world, nd); // 決定論・純粋＝world も web の rng も汚さない（実際に降りれば同じ盤面）
   const n = nf.monsters.filter((m) => m.hp > 0).length;
   const expBase = baseCount(nf.depth); // engine の目標数と同じ式（実際の寸法からは出せない）
@@ -6601,6 +6609,7 @@ async function foresightScene(ch: Character): Promise<void> {
   ];
   log(`先見――${bits[0]}。敵は${density}。${isBoss ? "底に、主の気配。" : big ? "大物の気配がある。" : "大物の気配はない。"}`, "cue");
   await sheet({ text: bits.join("\n"), meta: "先見 ─ 階段の下の気配", options: ["承知した"] });
+  return true;
 }
 
 async function castSpell(key: string) {
@@ -6861,7 +6870,9 @@ async function castSpell(key: string) {
     log("弾き――気を張り、飛来を弾く構え（3手・近接には効かない）。");
   } else if (key === "foresight") { // 先見＝次の階の気配を読む（genFloor を読み捨て＝world/rng を汚さない）
     busy = true;
-    try { await foresightScene(ch); } finally { busy = false; }
+    let read = false;
+    try { read = await foresightScene(); } finally { busy = false; }
+    if (!read) { draw(); return; } // 範囲外＝何も読めていないので、深蝕も手番も取らない
   }
 
   // 秘宝 spellcrown（秘術の宝冠）：術の深蝕コストを軽減＝魔法ビルドの核。
@@ -7721,7 +7732,7 @@ async function fossilScene(fe: { fossilId: string; resolved: boolean }) {
         meta: "遺言の残響", options: ["受け取る"],
       });
       const cls = alienWill ? "sight" : foreWeaponClass(fossil); // P2-C：alien は武器種の冴えを失い先見に縮退
-      if (cls === "sight") { await foresightScene(ch); } // 素手/武器不明/alien＝先見（次階の気配）
+      if (cls === "sight") { await foresightScene(); } // 素手/武器不明/alien＝先見（次階の気配）
       else {
         echoBoon = cls;
         log(cls === "sword" ? "先代の受けの冴えを継いだ――次の受けは、一撃を完全に殺す。"

@@ -126,6 +126,59 @@ await page.waitForTimeout(200);
 const g3 = await page.evaluate(() => (window).__hazTest.bossPhaseA());
 ok("G4 倒すと記録に残り、主を越えた扱いにはならない", gateKilled && g3.logs.some((l) => /関守の.*を打ち倒した/.test(l)) && !g3.logs.some((l) => /主を越えた/.test(l)) && !g3.hasReturnDoor && g3.gateAt === null);
 
+// ── 先見：告げる内容が実際の階と合うこと。届くのは深度50の階まで。届かないときは深蝕も手番も取らない。
+const readSheet = () => page.evaluate(() => ({ shown: !!document.querySelector("#overlay")?.classList.contains("show"), meta: document.querySelector("#sheetHeadTitle")?.textContent || "", txt: document.querySelector("#sheetText")?.textContent || "" }));
+const foresee = async (d) => { // d＝深度。"abyss"＝奉献の階
+  await closeSheet();
+  await page.evaluate((dd) => { const t = (window).__hazTest; if (dd === "abyss") t.gotoAbyss(); else t.gotoDepth(dd); }, d);
+  await page.waitForTimeout(260);
+  await closeSheet();
+  const cost = () => page.evaluate(() => { const t = (window).__hazTest; return { exp: t.getExposure(), turns: t.wanderState().turns }; });
+  const was = await page.evaluate(() => { const t = (window).__hazTest, d = t.getDifficulty(); t.setDifficulty("normal"); t.clearMons(); t.setExposure(0.1); t.setHp(50); return d; }); // 手番の計数（増援の時計）は easy では動かない
+  const before = await cost();
+  await page.evaluate(() => (window).__hazTest.cast("foresight"));
+  await page.waitForTimeout(250);
+  const sheet = await readSheet();
+  await closeSheet();
+  await page.waitForTimeout(250);
+  const after = await cost();
+  await page.evaluate((d0) => (window).__hazTest.setDifficulty(d0), was);
+  const next = d === "abyss" ? [] : await page.evaluate((n) => (window).__hazTest.floorLords(n), d + 1);
+  return { ...sheet, next, paid: after.exp > before.exp, turns: after.turns - before.turns };
+};
+const f49 = await foresee(49);
+ok("F1 深度49：次の50階の主を告げ、代償と手番を取る", /深度50/.test(f49.txt) && /主の気配/.test(f49.txt) && f49.next.join() === "area" && f49.paid && f49.turns === 1, JSON.stringify(f49));
+const f48 = await foresee(48);
+ok("F2 深度48：次の49階に主は居ないと告げ、代償と手番を取る", /深度49/.test(f48.txt) && !/主の気配/.test(f48.txt) && f48.next.length === 0 && f48.paid && f48.turns === 1, JSON.stringify(f48));
+for (const [d, next, name] of [[50, "", "F3 深度50（次の51階に主は居ない）"], [54, "gate", "F4 深度54（次の55階は関所だけ）"], [59, "area", "F5 深度59（次の60階に主が居ても）"]]) {
+  const r = await foresee(d);
+  ok(`${name}：届かないと告げ、主の気配を言わず、代償も手番も取らない`, r.shown && /届かない/.test(r.txt) && !/主の気配|深度\d/.test(r.txt) && r.next.join() === next && !r.paid && r.turns === 0, JSON.stringify(r));
+}
+const fAbyss = await foresee("abyss");
+ok("F6 奉献の階：底は読めない。代償と手番は今までどおり取る", /深淵帯/.test(fAbyss.txt) && !/主の気配/.test(fAbyss.txt) && fAbyss.paid && fAbyss.turns === 1, JSON.stringify(fAbyss));
+const echoForesee = async (d) => { // 遺言の残響から受け取る先見（術を通らない入口）
+  await closeSheet();
+  await page.evaluate((dd) => (window).__hazTest.gotoDepth(dd), d);
+  await page.waitForTimeout(260);
+  await closeSheet();
+  await page.evaluate(() => { const t = (window).__hazTest; t.clearMons(); t.clearHaz(); t.setTile(1, 0, 1); t.spawnEcho("will", "loss", 1, 0, { note: "先へ行け" }); t.bump(1, 0); });
+  const texts = [];
+  for (let i = 0; i < 12; i++) {
+    await page.waitForTimeout(200);
+    const s = await readSheet();
+    if (!s.shown) { if (texts.length) break; continue; }
+    texts.push(`${s.meta}｜${s.txt}`);
+    const btns = await page.evaluate(() => [...document.querySelectorAll("#sheetButtons button")].map((b) => (b.textContent || "").trim()));
+    const i2 = btns.findIndex((t) => /遺言を読む|受け取る|承知|戻る/.test(t));
+    await page.locator("#sheetButtons button").nth(i2 >= 0 ? i2 : btns.length - 1).click().catch(() => {});
+  }
+  return texts.filter((t) => t.startsWith("先見")).join("\n");
+};
+const e49 = await echoForesee(49), e50 = await echoForesee(50), e54 = await echoForesee(54);
+ok("F7 残響の先見も、深度49では50階の主を告げる", /深度50/.test(e49) && /主の気配/.test(e49), JSON.stringify(e49));
+ok("F8 残響の先見も、深度50・54では届かないと告げる", [e50, e54].every((t) => /届かない/.test(t) && !/主の気配/.test(t)), JSON.stringify([e50, e54]));
+await closeSheet();
+
 // ── A2/A4：節目の層に入って主を視認したら、一度だけ告知＋バナー副題＋主の曲。
 const lordEnter = await go(10);
 const introLines = (s) => s.logs.filter((l) => /この層の主/.test(l)).length;

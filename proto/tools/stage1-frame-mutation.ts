@@ -1,7 +1,7 @@
 // 生成の枠の検査そのものの検査（手動・CI 外）。設計書 §11 の「壊して確かめること」を写しの中で起こし、
 // tools/stage1-frame-check.ts が狙った不変条件で落ちることを確かめる。作業ツリーは変えない。
 // 実行: node --experimental-strip-types tools/stage1-frame-mutation.ts
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,6 +13,10 @@ type Mut = { id: string; what: string; expect: RegExp; edits: [string, string, s
 const MUTS: Mut[] = [
   { id: "I9-a", what: "web に独自の式を足す", expect: /❌ I9 src\/web\/main\.ts/, edits: [[M, "const isBoss = isBossDepth(nd);", "const isBoss = nd % 10 === 0;"]] },
   { id: "I9-b", what: "道具に旧い8階の式を足す", expect: /❌ I9 tools\/hardcap-check\.ts/, edits: [["tools/hardcap-check.ts", "if (isBossDepth(depth)) ok(", "if (depth % 8 === 0) ok("]] },
+  { id: "I9-c", what: "別の式を言い換えて件数を合わせ、旧い8階の式を足す", expect: /❌ I9 src\/web\/main\.ts: 「nd % 8」/, edits: [[M, 'if (depth >= 8) kinds.push("crumble");', 'if (depth > 7) kinds.push("crumble");'], [M, "const isBoss = isBossDepth(nd);", "const isBoss = nd % 8 === 0;"]] },
+  { id: "I9-d", what: "行頭のコメントの後ろに式を書く", expect: /❌ I9 src\/web\/main\.ts: 「nd % 10」/, edits: [[M, "  const isBoss = isBossDepth(nd);", "  /* 次の階 */ const isBoss = nd % 10 === 0;"]] },
+  { id: "I9-e", what: "周期を別名の定数にする", expect: /❌ I9 src\/web\/main\.ts: 「nd % LORD_EVERY」/, edits: [[M, "const isBoss = isBossDepth(nd);", "const LORD_EVERY = 10, isBoss = nd % LORD_EVERY === 0;"]] },
+  { id: "I9-f", what: "許可した式を、同じファイルのもう1か所で使う", expect: /❌ I9 src\/dungeon\.ts: 「depth % SEGMENT_LEN」/, edits: [[D, "if (areaBossAt(depth, opts)) {", "if (depth % SEGMENT_LEN === 0 && !opts?.abyss) {"]] },
   { id: "I10-a", what: "奉献の除外を外す", expect: /❌ I10 深度50（奉献）/, edits: [[D, "return isBossDepth(depth) && !opts?.abyss;", "return isBossDepth(depth);"]] },
   { id: "I10-b", what: "区切りを8階へ戻す", expect: /❌ I10 深度8 /, edits: [[D, "export const SEGMENT_LEN = 10;", "export const SEGMENT_LEN = 8;"]] },
   { id: "I11-a", what: "関所を置かない", expect: /❌ I11 深度5 /, edits: [[D, "} else if (isGateDepth(depth)) {", "} else if (false) {"]] },
@@ -32,6 +36,7 @@ function run(edits: Mut["edits"]): { code: number | null; out: string } {
   try {
     for (const d of ["src", "tools"]) cpSync(join(ROOT, d), join(dir, d), { recursive: true, filter: (p) => !/\/shots\d*(\/|$)/.test(p) });
     writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+    symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules")); // 検査が構文木を読むのに typescript を使う
     for (const [file, a, b] of edits) {
       const p = join(dir, file), s = readFileSync(p, "utf-8");
       if (s.split(a).length !== 2) throw new Error(`置換先が1か所でない: ${file}: ${a}`);
