@@ -152,14 +152,14 @@ async function main() {
   const chunks: string[][] = [];
   for (let i = 0; i < ALL_SPELLS.length; i += 9) chunks.push(ALL_SPELLS.slice(i, i + 9));
   const configs = [
-    { seed: 101, depth: 16, diff: "normal", loadout: chunks[0], abyss: false },
-    { seed: 202, depth: 24, diff: "hard", loadout: chunks[1], abyss: false },   // ボス階
+    { seed: 101, depth: 15, diff: "normal", loadout: chunks[0], abyss: false }, // 関所の階
+    { seed: 202, depth: 20, diff: "hard", loadout: chunks[1], abyss: false },   // 主の階
     { seed: 303, depth: 33, diff: "normal", loadout: chunks[2], abyss: false },
     { seed: 404, depth: 40, diff: "hard", loadout: chunks[3], abyss: false },
     { seed: 505, depth: 50, diff: "normal", loadout: ALL_SPELLS.slice(0, 10), abyss: true }, // 深淵帯
-    { seed: 560, depth: 56, diff: "hard", loadout: ALL_SPELLS.slice(0, 10), abyss: false },  // 大命 slay@56・深度50超ボス（abyssalScale ×1.3）
-    { seed: 640, depth: 64, diff: "hard", loadout: ALL_SPELLS.slice(10, 20), abyss: false }, // 大命 slay@64・深度50超ボス（abyssalScale ×1.7）
-    { seed: 720, depth: 72, diff: "normal", loadout: ALL_SPELLS.slice(20, 30), abyss: false }, // さらに深部（敵数上限60・ボス階）
+    { seed: 560, depth: 60, diff: "hard", loadout: ALL_SPELLS.slice(0, 10), abyss: false },  // 大命 slay@60・深度50超の主（abyssalScale ×1.5）
+    { seed: 640, depth: 70, diff: "hard", loadout: ALL_SPELLS.slice(10, 20), abyss: false }, // 大命 slay@70・深度50超の主（abyssalScale ×2.0）
+    { seed: 720, depth: 80, diff: "normal", loadout: ALL_SPELLS.slice(20, 30), abyss: false }, // さらに深部（敵数上限60・主の階）
   ];
   const all: string[] = [];
   for (const cfg of configs) {

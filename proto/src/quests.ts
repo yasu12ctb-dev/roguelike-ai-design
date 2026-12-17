@@ -243,8 +243,8 @@ export function generateNobleOffers(world: World, ch: Character, rng: Rng, limit
   const offers: Quest[] = [];
 
   if (roll < 0.4) {
-    // 討伐（slay）：深層のエリアボス（成れの果て）を討て。深度8の倍数＝56/64 にボスが湧く。
-    const dDepth = rng.next() < 0.5 ? 56 : 64; // 深度50超＝深淵帯ギアで激化（到達は長大ダイブ＝最高難度）
+    // 討伐（slay）：深層のエリアボス（成れの果て）を討て。10の倍数＝60/70 に主が立つ。
+    const dDepth = rng.next() < 0.5 ? 60 : 70; // 深度50超＝深淵帯ギアで激化（到達は長大ダイブ＝最高難度）
     offers.push({
       id: qid(), kind: "slay", patron: "noble", targetDepth: dDepth, rewardRelic: relic,
       title: `統治者の極命：深度${dDepth}の《成れの果て》討伐`,

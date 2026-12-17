@@ -20,16 +20,16 @@ console.log("══════════════════════�
 
 // ───────── ① abyssalScale（D50超の難易度逓増・ABYSSAL_K=0.05）─────────
 console.log("【①】abyssalScale（深度50超の難化カーブ）  easy基準");
-console.log("  depth | ×scale | 雑魚HP/dmg | ボスHP/dmg | ボスHP比(対D48)");
-const bossRef48 = bossHp(48);
-for (const d of [42, 48, 50, 55, 60, 64, 70, 80]) {
+console.log("  depth | ×scale | 雑魚HP/dmg | ボスHP/dmg | ボスHP比(対D50)");
+const bossRef50 = bossHp(50);
+for (const d of [40, 48, 50, 55, 60, 65, 70, 80]) {
   const k = scaleKind(REP, d);
   const mark = d > 50 ? "←深淵帯" : "";
   console.log(
-    `  ${padN(d, 4)}  | ${abyssalScale(d).toFixed(2)}   | ${padN(k.hp, 4)}/${padN(k.dmg, 3)}   | ${padN(bossHp(d), 5)}/${padN(bossDmg(d), 3)}  | ×${(bossHp(d) / bossRef48).toFixed(2)} ${mark}`,
+    `  ${padN(d, 4)}  | ${abyssalScale(d).toFixed(2)}   | ${padN(k.hp, 4)}/${padN(k.dmg, 3)}   | ${padN(bossHp(d), 5)}/${padN(bossDmg(d), 3)}  | ×${(bossHp(d) / bossRef50).toFixed(2)} ${mark}`,
   );
 }
-console.log("  ※ depth≤50 は ×1.00 厳密不変（golden 安全）。大命の slay 目標 D56/64・descend D52-58。\n");
+console.log("  ※ depth≤50 は ×1.00 厳密不変（golden 安全）。大命の slay 目標 D60/70・descend D52-58。\n");
 
 // ───────── ② 難易度3モードの実数差 ─────────
 console.log("【②】難易度3モードの実数差（同一深度の同一種・ボス）");
@@ -53,8 +53,8 @@ const cap = (g: number) => Math.min(CAP, Math.round(g));
 console.log("【③】統治者の大命 報酬（NOBLE_REWARD_CAP=" + CAP + "・式の直接評価・難度順 slay>reclaim>descend）");
 console.log("  kind     | 目標深度 | 素の報酬 | 実報酬(cap) | 上限張付");
 const rows: [string, number, number][] = [
-  ["slay", 56, 56 * 22],        // 最難（ボス撃破）
-  ["slay", 64, 64 * 22],
+  ["slay", 60, 60 * 22],        // 最難（ボス撃破）
+  ["slay", 70, 70 * 22],
   ["reclaim", 38, (38 * 8 + 20) * 2.4], // 中（化石回収）
   ["reclaim", 50, (50 * 8 + 20) * 2.4],
   ["descend", 52, 52 * 12],     // 保険（到達のみ）

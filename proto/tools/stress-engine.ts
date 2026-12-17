@@ -5,7 +5,7 @@ import { makeRng } from "../src/rng.ts";
 import {
   genFloor, planMonsters, resolveMonsters, planCompanion, resolveCompanion,
   spawnPursuer, genRaidField, bfsPath, reachableSet, mapIdx, scaleKind, MONSTER_KINDS,
-  MONSTER_HARDCAP, monsterHardcap, companionMaxHp,
+  MONSTER_HARDCAP, monsterHardcap, isBossDepth, isGateDepth, companionMaxHp,
   type Floor, type CompanionEntity, type Monster,
 } from "../src/dungeon.ts";
 import { diffMods } from "../src/difficulty.ts";
@@ -141,15 +141,16 @@ function checkPursuerBoss() {
   for (let seed = 1; seed <= 30; seed++) {
     for (const diff of SELECTABLE_DIFFICULTIES) {
       const w = newWorld(seed * 13); w.difficulty = diff;
-      for (const depth of [8, 16, 24, 40, 48]) {
+      for (const depth of [5, 10, 20, 25, 40, 50]) {
         let f: Floor;
         try { f = genFloor(w, depth); } catch (e: any) { bad(`boss-floor genFloor throw d${depth} ${diff} s${seed}: ${e.message}`); continue; }
         const rng = makeRng(seed + depth);
         const p = spawnPursuer(f, rng, f.stairsUp, depth, 1);
         if (p) ok(f.tiles[mapIdx(f, p.x, p.y)] === 1 && finite(p.hp) && p.hp > 0, `pursuer bad d${depth} ${diff} s${seed}`);
-        // ボス階（8の倍数）には area ボスが居る
+        // 主の階（10の倍数）には主が、関所の階（5の倍数で10の倍数でない）には関所が居る
         const boss = f.monsters.find((m) => m.boss === "area");
-        if (depth % 8 === 0) ok(!!boss, `no area boss on d${depth} ${diff} s${seed}`);
+        if (isBossDepth(depth)) ok(!!boss, `no area boss on d${depth} ${diff} s${seed}`);
+        if (isGateDepth(depth)) ok(f.monsters.some((m) => m.boss === "gate"), `no gate on d${depth} ${diff} s${seed}`);
         if (boss) ok(finite(boss.hp) && boss.hp > 0 && f.tiles[mapIdx(f, boss.x, boss.y)] === 1, `boss bad d${depth} ${diff} s${seed}`);
       }
     }

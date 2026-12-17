@@ -44,7 +44,7 @@ for (let s = 1; s <= 200; s++) {
 // 2. genFloor：同 (seed, depth, difficulty) で同じフロア（タイル/敵/宝箱/階段すべて）
 for (let s = 1; s <= 60; s++) {
   for (const diff of SELECTABLE_DIFFICULTIES) {
-    for (const depth of [1, 8, 16, 24, 40, 50]) {
+    for (const depth of [1, 5, 10, 24, 40, 50]) {
       const w1 = newWorld(s * 11 + 1); w1.difficulty = diff;
       const w2 = newWorld(s * 11 + 1); w2.difficulty = diff;
       const f1 = genFloor(w1, depth), f2 = genFloor(w2, depth);

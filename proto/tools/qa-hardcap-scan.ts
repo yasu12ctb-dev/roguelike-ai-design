@@ -1,4 +1,4 @@
-import { genFloor, monsterHardcap } from "../src/dungeon.ts";
+import { genFloor, monsterHardcap, requiredSlots } from "../src/dungeon.ts";
 import { diffMods, SELECTABLE_DIFFICULTIES } from "../src/difficulty.ts";
 import { newWorld } from "../src/world.ts";
 
@@ -16,11 +16,11 @@ for (const diff of SELECTABLE_DIFFICULTIES) {
       if (n > cap) {
         exceededCount++;
         if (f.monsters.some((m) => m.boss === "elite")) eliteCount++;
-        if (f.monsters.some((m) => m.boss === "area")) bossCount++;
+        if (f.monsters.some((m) => m.boss === "area" || m.boss === "gate")) bossCount++;
       }
     }
     if (exceededCount > 0) {
-      console.log(`diff=${diff} depth=${depth} cap=${cap} maxN=${maxN} exceeded=${exceededCount}/60 eliteInvolved=${eliteCount} bossInvolved=${bossCount} depth%8=${depth % 8}`);
+      console.log(`diff=${diff} depth=${depth} cap=${cap} maxN=${maxN} exceeded=${exceededCount}/60 eliteInvolved=${eliteCount} bossInvolved=${bossCount} 主・関所の枠=${requiredSlots(depth)}`);
     }
   }
 }

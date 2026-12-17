@@ -56,7 +56,7 @@ import { createSettingHandlers } from "./settings-handlers.ts";
 import {
   genFloor, genRaidField, placeFossil, computeFov, planMonsters, resolveMonsters, tileAt, mapIdx, spawnPursuer, spawnWanderer,
   planCompanion, resolveCompanion, randomFloorAway, inBounds, companionMaxHp, companionDmg, companionReduce, scaleKind,
-  bfsPath, reachableSet, nearestReachable, monsterCanReach, canBurstReach, isBossDepth,
+  bfsPath, reachableSet, nearestReachable, monsterCanReach, canBurstReach, isBossDepth, baseCount,
   VIEW_W, VIEW_H, MONSTER_KINDS, MONSTER_HARDCAP, WANDER_EVERY, WANDER_FLOOR_CAP,
   type Floor, type Pos, type Chest, type Monster, type CompanionEntity, type DownedActor, type DelverActor, type Shrine,
 } from "../dungeon.ts";
@@ -653,7 +653,7 @@ function showPeek(x: number, y: number): void {
   const mon = vis ? f.monsters.find((m) => m.hp > 0 && m.x === x && m.y === y) : undefined;
   if (mon) {
     const k = mon.kind;
-    const name = `${k.glyph}　${k.name}${mon.boss === "area" ? "（主）" : mon.boss === "elite" ? "（強）" : ""}`;
+    const name = `${k.glyph}　${k.name}${mon.boss === "area" ? "（主）" : mon.boss ? "（強）" : ""}`;
     const bits: string[] = [tierStars(k.tier), woundWord(mon)];
     if (mon.enraged) bits.push("覚醒");
     bits.push(...monsterStatusWords(mon));
@@ -971,12 +971,14 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     introSeen: !!floor?.bossIntroSeen,
     bossAlive: (floor?.monsters ?? []).some((m) => m.boss === "area" && m.hp > 0),
     bossAt: (() => { const m = floor?.monsters.find((mm) => mm.boss === "area" && mm.hp > 0); return m ? { x: m.x, y: m.y } : null; })(),
+    gateAt: (() => { const m = floor?.monsters.find((mm) => mm.boss === "gate" && mm.hp > 0); return m ? { x: m.x, y: m.y, name: m.kind.name } : null; })(), // 関所（5階目）
+    hasReturnDoor: !!floor?.returnDoor,
     banner: document.getElementById("floorBanner")?.textContent ?? "",
     bgm: currentBgmScene(),
     bgmLog: bgmSceneLog(),
     logs: Array.from(document.querySelectorAll("#log div")).map((d) => d.textContent ?? ""),
   }),
-  killAreaBoss: () => { const m = floor?.monsters.find((mm) => mm.boss === "area" && mm.hp > 0); if (!m) return false; m.hp = 0; downOrKill(m); return true; },
+  killAreaBoss: (kind: "area" | "gate" = "area") => { const m = floor?.monsters.find((mm) => mm.boss === kind && mm.hp > 0); if (!m) return false; m.hp = 0; downOrKill(m); return true; },
   getTraits: () => [...(world.current?.traits ?? [])],                       // ㉖：形質の実値不変
   equippedWeaponName: () => world.current?.equipment.weapon?.name ?? null,   // ㉖：装備武器の実値不変
   companionFeats: () => world.companion?.feats ?? 0,                          // ㉖：相棒 feat の実値不変
@@ -1284,7 +1286,7 @@ function draw() {
       if (m) {
         glyph = m.kind.glyph;
         const bossHeavy = m.intent?.type === "attack" && m.intent.heavy; // 溜め大技の予告（B）
-        cls = m.boss === "area" ? `g-boss${bossHeavy ? " g-boss-heavy" : ""}` : m.boss === "elite" ? "g-elite"
+        cls = m.boss === "area" ? `g-boss${bossHeavy ? " g-boss-heavy" : ""}` : m.boss ? "g-elite" /* 中ボスと関所 */
           : `g-mon-t${m.kind.tier}${m.intent?.type === "attack" ? " g-mon-atk" : ""}`;
       }
       const su = summons.find((s) => s.x === x && s.y === y); // 召喚＝一時味方（菫色）
@@ -4693,7 +4695,7 @@ function enterFloor(depth: number, fromAbove: boolean, abyss = false, viaDoor = 
   if (eq?.relic?.relic === "farsight") { for (let i = 0; i < floor.explored.length; i++) floor.explored[i] = true; }
   if (eq?.armor?.proc === "hasten") { hasteTurns = Math.max(hasteTurns, HASTEN_TURNS); }
   draw();
-  // A2（Phase A）：節目の層はバナーに副題を足す（深淵帯だけが持っていた「進入時にそれと分かる」を D8/D16/… にも）。
+  // A2（Phase A）：節目の層はバナーに副題を足す（深淵帯だけが持っていた「進入時にそれと分かる」を 10・20・…階にも）。
   showFloorBanner(abyss ? "深淵 ─ 試練" : `深度 ${depth} ─ ${depthBandLabel({ minDepth: depth })}${isBossDepth(depth) ? " ・ 節目の層" : ""}`, abyss);
   log(`── 深度${depth} ──`, "dim");
   for (const l of onReachDepth(world, depth)) { log(l, "cue"); save(); } // 到達系の依頼達成
@@ -6123,11 +6125,9 @@ function announceBossIntro(): void {
 }
 
 /** A3（Phase A）：主を越えた実感を一行だけ残す。討つ／鎮める／名を呼ぶのどの決着でも同じ文＝縁の有無で焦点の差が付かないようにする。
- *  D8 だけは depthBand の境界（shallow ≤8 → mid）と一致するので、越えたことと帯が変わったことを一つの出来事として繋ぐ。 */
+ *  区切りを越えた一行は段階3の野営地で入れる。 */
 function bossCrossed(): void {
-  const d = floor?.depth ?? 0;
   log("主を越えた。", "cue");
-  if (d === 8) log("ここから下は、浅層ではない。", "cue");
   updateBossMusic();
 }
 
@@ -6588,7 +6588,7 @@ async function foresightScene(ch: Character): Promise<void> {
   const nd = Math.min(ABYSS_DEPTH, floor.depth + 1);
   const nf = genFloor(world, nd); // 決定論・純粋＝world も web の rng も汚さない（実際に降りれば同じ盤面）
   const n = nf.monsters.filter((m) => m.hp > 0).length;
-  const expBase = Math.round((nf.w * nf.h) / 120) + Math.floor(nf.depth / 3);
+  const expBase = baseCount(nf.depth); // engine の目標数と同じ式（実際の寸法からは出せない）
   const exp = nd >= 3 ? expBase * 1.2 : expBase; // fodder ぶんの期待値
   const density = n < exp * 0.85 ? "少ない" : n > exp * 1.15 ? "多い" : "並";
   const isBoss = isBossDepth(nd); // engine と同じ1本を読む（Phase A）

@@ -50,7 +50,7 @@ function gProgression(): string {
 function gGenFloor(): string {
   const r = new Rec();
   for (const seed of [1, 20260612, 777]) {
-    for (const depth of [1, 5, 10, 18, 30, 42]) { // ボス階(8の倍数)は別扱い＝避ける
+    for (const depth of [1, 4, 9, 18, 27, 42]) { // 主と関所の階（5の倍数）は gSegments が固定する＝避ける
       const w = newWorld(seed >>> 0);
       createCharacter(w, "T", "delver", { relation: "none" });
       const f = genFloor(w, depth);
@@ -62,11 +62,26 @@ function gGenFloor(): string {
   return r.hash();
 }
 
+/** ③′ 区切りの個体：主と関所の階、奉献の深度50（4-16B・段階1の 1b で追加）。省略できない個体の種類・位置・強さと、通常敵の印の数を固定。 */
+function gSegments(): string {
+  const r = new Rec();
+  for (const seed of [1, 20260612, 777]) {
+    for (const [depth, abyss] of [[5, 0], [10, 0], [15, 0], [20, 0], [50, 0], [50, 1]]) {
+      const w = newWorld(seed >>> 0);
+      createCharacter(w, "T", "delver", { relation: "none" });
+      const f = genFloor(w, depth, abyss ? { abyss: true } : undefined);
+      r.add("S", depth, abyss, f.w, f.h, f.stairsDown.x, f.stairsDown.y, f.monsters.length, f.spawned ?? -1);
+      for (const m of f.monsters) if (m.boss) r.add(m.boss, m.kind.key, m.x, m.y, m.hp, m.kind.dmg, m.kind.tier);
+    }
+  }
+  return r.hash();
+}
+
 /** ④ 敵AI：plan/resolve を固定プレイヤー経路で N 手回し、intent/位置/hp/被弾を固定（能力含む）。 */
 function gMonsterAI(): string {
   const r = new Rec();
   for (const seed of [20260612, 13]) {
-    for (const depth of [10, 30, 42]) {
+    for (const depth of [9, 27, 42]) { // 主と関所の階を避ける
       const w = newWorld(seed >>> 0);
       createCharacter(w, "T", "delver", { relation: "none" });
       // A｜群れ増量（v0.123.0）は genFloor に fodder を足す＝この AI 照合は「AI アルゴリズム」を測る器なので
@@ -149,15 +164,15 @@ function gVariation(): string {
 }
 
 const SCENARIOS: Record<string, () => string> = {
-  rng: gRng, progression: gProgression, genFloor: gGenFloor,
+  rng: gRng, progression: gProgression, genFloor: gGenFloor, segments: gSegments,
   monsterAI: gMonsterAI, items: gItems, worldLifecycle: gWorldLifecycle,
   spells: gSpells, variation: gVariation,
 };
 
 // checked-in 期待値（--print で再生成して貼り替え）。Swift 移植はこの値を再現すべき正解データ。
 const EXPECTED: Record<string, string> = {
-  rng: "05bda7cc", progression: "cfe0c82f", genFloor: "2511c84a",
-  monsterAI: "b70559dc", items: "92e07f67", worldLifecycle: "741659d6",
+  rng: "05bda7cc", progression: "cfe0c82f", genFloor: "e44517c3", segments: "5a25e979",
+  monsterAI: "bb245059", items: "92e07f67", worldLifecycle: "741659d6",
   spells: "19f291e8", variation: "54d9a151",
 };
 // 注：worldLifecycle は 4-14 初期シード化石 2→12 体で更新（純エンジンの決定論変化＝意図的）。
@@ -174,6 +189,8 @@ const EXPECTED: Record<string, string> = {
 // 注：items は ①ボス早期解禁の武器クラスゲート（v0.175.0＝#412 の穴の是正）②指紋の母集合の拡張 で再生成（3758573a→92e07f67）＝ユーザー承認済みの意図的更新＝Swift 照合の新基準（他7指紋は byte 一致を裏取り＝変更は rollItem の候補選定に閉じる）。
 //     母集合を2つ広げた＝(a) 抽選標本へ基名（baseName）を追加（旧 (slot,enchant,価値) では基の取り違えが見えない）(b) ドロップ表そのもの（D1〜D50 × 通常/boss の候補基名列）を追加。
 //     (b) が要る理由＝実測で、薙鎌の minDepth を 8↔3 に振っても 64 回の抽選標本では指紋が動かなかった。標本だけでは minDepth 変更を取り逃がす＝Swift 移植がドロップ表を取り違えても気づけない。
+// 注：genFloor＋monsterAI は 四本柱の大幅改修・段階1の 1b（主を10階ごと・5階目に関所・寸法を深度24で頭打ち）で再生成（2511c84a→e44517c3／b70559dc→bb245059）＝対象の深度も主と関所の階を避けて入れ替えた。
+//     segments は新設（主・関所・奉献の深度50を固定）。他7指紋は byte 一致。深度1〜24 のうち主と関所の増減に関わらない階は、盤面そのものが変更前と同一（実測）。
 
 const printMode = process.argv.includes("--print");
 let fail = 0;

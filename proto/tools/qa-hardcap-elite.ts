@@ -6,9 +6,10 @@
 //   （本コメントの旧版が FAIL を報告していたのはこの時点の記録）。その後、本体 `src/dungeon.ts` に
 //   **必須ボス枠の予約**（`count = min(…, countCap, monsterHardcap - bossSlots)`・bossSlots=エリアボス+深淵の主）が入り、
 //   ①elite 分岐単体（depth%8!==0）・②全深度（ボス階含む）の**両方とも現在は PASS**（①4,950＋②7,200 checks／0 fail）。
+//   ★2026-12-17（段階1・1b）：主の周期は10階、5階目に関所。以下の「ボス階」は主か関所の階を指す（上の記述は8階周期のときの経緯）。
 //   本スクリプトはその回帰固定として①②を分けて報告する。軽量版は tools/hardcap-check.ts（npm run check 同梱）。
 // 実行: node --experimental-strip-types tools/qa-hardcap-elite.ts
-import { genFloor, monsterHardcap, type Floor } from "../src/dungeon.ts";
+import { genFloor, monsterHardcap, requiredSlots, type Floor } from "../src/dungeon.ts";
 import { diffMods, SELECTABLE_DIFFICULTIES } from "../src/difficulty.ts";
 import { newWorld } from "../src/world.ts";
 
@@ -19,7 +20,7 @@ const eliteProblems: string[] = [];
 const allProblems: string[] = [];
 
 const REQUIRED_DEPTHS = [60, 68, 80]; // タスク指定
-const EXTRA_DEPTHS = [40, 50, 55, 61, 62, 63, 65, 69, 72, 88, 90, 96, 100]; // 境界探索（72/88/96=depth%8==0 の追加ケース含む）
+const EXTRA_DEPTHS = [40, 50, 55, 61, 62, 63, 65, 69, 75, 88, 90, 95, 100]; // 境界探索（65/75/95＝関所・90/100＝主）
 const DEPTHS = [...new Set([...REQUIRED_DEPTHS, ...EXTRA_DEPTHS])];
 const SEEDS = 150;
 
@@ -41,7 +42,7 @@ for (const diff of SELECTABLE_DIFFICULTIES) {
       }
       const n = f.monsters.length;
       const within = n <= cap;
-      const isBossFloor = depth >= 8 && depth % 8 === 0;
+      const isBossFloor = requiredSlots(depth) > 0;
       const hasElite = f.monsters.some((m) => m.boss === "elite");
       if (hasElite) eliteSeenThisDepth++;
 
@@ -49,7 +50,7 @@ for (const diff of SELECTABLE_DIFFICULTIES) {
       allChecks++;
       if (!within) { allFail++; if (allProblems.length < 40) allProblems.push(`[ALL] monsters(${n}) > hardcap(${cap}) diff=${diff} depth=${depth} seed=${seed} bossFloor=${isBossFloor} elite=${hasElite} boss=${f.monsters.some(m=>m.boss==="area")}`); }
 
-      // ②elite 分岐単体＝ボス階（depth%8===0）を除外した非ボス深度のみで elite 修正の有効性を検証
+      // ②elite 分岐単体＝ボス階を除外した非ボス深度のみで elite 修正の有効性を検証
       if (!isBossFloor) {
         eliteChecks++;
         if (!within) { eliteFail++; if (eliteProblems.length < 40) eliteProblems.push(`[ELITE-ONLY] monsters(${n}) > hardcap(${cap}) diff=${diff} depth=${depth} seed=${seed} elite=${hasElite}`); }
@@ -66,6 +67,6 @@ if (eliteFail) console.log(eliteProblems.join("\n"));
 console.log(eliteFail === 0 ? "  ✅ elite 分岐の hardcap 修正は有効（非ボス階で超過0）" : "  ❌ elite 分岐も超過あり");
 console.log(`②全深度（ボス階含む・タスク要求の全件チェック）: checks=${allChecks} fail=${allFail}`);
 if (allFail) console.log(allProblems.join("\n"));
-console.log(allFail === 0 ? "  ✅ 全件 hardcap 以内" : "  ❌ 超過あり＝depth%8===0（エリアボス階）かつ easy かつ depth>=72 帯で area boss の無条件 push が原因（elite とは別経路・未修正）");
+console.log(allFail === 0 ? "  ✅ 全件 hardcap 以内" : "  ❌ 超過あり＝主か関所の枠の予約（normalTarget・requiredSlots）を疑う");
 
 if (allFail > 0) process.exit(1);
