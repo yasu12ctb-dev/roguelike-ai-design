@@ -2,7 +2,8 @@
 //   記憶域は偽物（n 回目の書き込みを失敗させられる）。DOM もブラウザも使わない＝npm run check に入る。
 //   「壊すと落ちること」の確認は tools/save-format-mutation.ts（CI 外・手動）。
 // 実行: node --experimental-strip-types tools/save-format-check.ts
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -238,22 +239,51 @@ const foreign = [LEGACY_WORLD_KEY, `${LEGACY_WORLD_KEY}.bak`, "sekitsui.dive.v0"
 // 自己点検：保存データに触れうる書き方の全出現を許可リストと照合する（0件ではなく、数が一致することを求める）。
 function srcFiles(dir: string): string[] { return readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? srcFiles(p) : /\.ts$/.test(n) ? [p] : []; }); }
 const SCAN: [string, RegExp, Record<string, number>][] = [
-  ["localStorage の操作", /localStorage\s*\.\s*(getItem|setItem|removeItem|clear)\s*\(([^,)]*)/g, {}],
   ["保存キーの名前", /sekitsui\.(world|dive|portal)/g, { "save-format.ts": 5 }],
   ["migrateWorld の呼び出し", /migrateWorld\s*\(/g, { "save-format.ts": 1, "world.ts": 1, "demo.ts": 1, "echo-check.ts": 7 }],
   ["JSON.parse", /JSON\.parse\s*\(/g, { "save-format.ts": 2, "demo.ts": 1, "content-node.ts": 4 }],
   ["makeStore の呼び出し", /makeStore\s*\(/g, { "save-format.ts": 1, "web/main.ts": 1 }],
+  // 定義1・import 1・有無を見る1だけ。別名を作ると数が増える
+  ["旧キーの定数", /\bLEGACY_WORLD_KEY\b/g, { "save-format.ts": 1, "web/main.ts": 2 }],
 ];
-const SETTING_ARG = /^(DPAD|LUNGE|GUARD|LOG_SIZE|MUTE|VOL|BGM|SFX)[A-Z_]*KEY$|^[A-Z_]*_KEY$|^"sekitsui\.dbg"$|^LEGACY_WORLD_KEY$/;
-for (const [name, re, allow] of SCAN) {
-  for (const p of srcFiles(SRC)) {
-    const rel = relative(SRC, p).replaceAll("\\", "/"), hits = [...readFileSync(p, "utf-8").matchAll(re)];
-    if (name === "localStorage の操作") {
-      for (const h of hits) ok(SETTING_ARG.test(h[2].trim()) && !/^(SAVE|DIVE|PORTAL)/.test(h[2].trim()), `自己点検 ${rel}: 許していない ${h[0]}`);
-      const legacy = hits.filter((h) => h[2].trim() === "LEGACY_WORLD_KEY");
-      ok(legacy.length === (rel === "web/main.ts" ? 1 : 0) && legacy.every((h) => h[1] === "getItem"), `自己点検 ${rel}: 旧キーに触れる箇所が1つの getItem だけでない`);
-    } else ok(hits.length === (allow[rel] ?? 0), `自己点検 ${rel}: ${name} が ${hits.length} 件（許可は ${allow[rel] ?? 0} 件）`);
+for (const [name, re, allow] of SCAN) for (const p of srcFiles(SRC)) {
+  const rel = relative(SRC, p).replaceAll("\\", "/"), n = [...readFileSync(p, "utf-8").matchAll(re)].length;
+  ok(n === (allow[rel] ?? 0), `自己点検 ${rel}: ${name} が ${n} 件（許可は ${allow[rel] ?? 0} 件）`);
+}
+// localStorage：出現を1つずつ「ファイル・操作・引数」に読み、実在するものの件数と照合する。表に無い書き方は、形によらず落ちる。
+const rw = (...keys: string[]) => Object.fromEntries(keys.flatMap((k) => [[`getItem(${k})`, 1], [`setItem(${k})`, 1]]));
+const STORAGE_USES: Record<string, Record<string, number>> = {
+  "web/main.ts": {
+    "makeStore(localStorage)": 1, "typeof localStorage": 3, 'getItem("sekitsui.dbg")': 3, "getItem(LEGACY_WORLD_KEY)": 1,
+    ...rw("DPAD_KEY", "DPAD_POS_KEY", "DPAD_SIZE_KEY", "DPAD_AUTORUN_KEY", "LUNGE_KEY", "GUARD_KEY", "LOG_SIZE_KEY"),
+  },
+  "web/audio.ts": rw("MUTE_KEY", "BGM_KEY", "BGMVOL_KEY", "SFXVOL_KEY"),
+};
+/** 設定のキーの定義。値を保存のキーへ替えると、上の表の件数が合ったまま別のデータに触れるので、定義も固定する。 */
+const SETTING_DEFS: Record<string, Record<string, string>> = {
+  "web/main.ts": {
+    DPAD_KEY: "sekitsui.dpad", DPAD_POS_KEY: "sekitsui.dpad.pos", DPAD_SIZE_KEY: "sekitsui.dpad.size", DPAD_AUTORUN_KEY: "sekitsui.dpad.autorun",
+    LUNGE_KEY: "sekitsui.lunge", GUARD_KEY: "sekitsui.guard", LOG_SIZE_KEY: "sekitsui.logsize",
+  },
+  "web/audio.ts": { MUTE_KEY: "sekitsui.muted", BGM_KEY: "sekitsui.bgm", BGMVOL_KEY: "sekitsui.bgmvol", SFXVOL_KEY: "sekitsui.sfxvol" },
+};
+for (const p of srcFiles(SRC)) {
+  const rel = relative(SRC, p).replaceAll("\\", "/");
+  const code = readFileSync(p, "utf-8").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n"); // 行頭からの // だけ外す
+  const seen: Record<string, number> = {};
+  for (const h of code.matchAll(/\b(?:localStorage|sessionStorage)\b/g)) {
+    const before = code.slice(0, h.index), after = code.slice(h.index + h[0].length);
+    const call = /^\.(\w+)\(([^,()]*)/.exec(after);
+    const use = h[0] !== "localStorage" ? h[0]
+      : call ? `${call[1]}(${call[2].trim()})`
+      : /\btypeof $/.test(before) ? "typeof localStorage"
+      : /\bmakeStore\($/.test(before) && after.startsWith(")") ? "makeStore(localStorage)"
+      : `読めない書き方「${code.slice(h.index, h.index + 40).split("\n")[0]}」`;
+    seen[use] = (seen[use] ?? 0) + 1;
   }
+  const allow = STORAGE_USES[rel] ?? {};
+  for (const use of new Set([...Object.keys(allow), ...Object.keys(seen)])) ok((seen[use] ?? 0) === (allow[use] ?? 0), `自己点検 ${rel}: localStorage の ${use} が ${seen[use] ?? 0} 件（許可は ${allow[use] ?? 0} 件）`);
+  for (const [name, value] of Object.entries(SETTING_DEFS[rel] ?? {})) ok(code.split(`const ${name} = "${value}";`).length === 2, `自己点検 ${rel}: 設定のキー ${name} の定義が "${value}" でない`);
 }
 { // 取り込みの実物の順番：判定より前に store へ触れない
   const main = readFileSync(join(SRC, "web", "main.ts"), "utf-8"), i = main.indexOf("async function importSave"), body = main.slice(i, main.indexOf("\n}\n", i));
@@ -261,6 +291,32 @@ for (const [name, re, allow] of SCAN) {
   ok(i > 0 && at.every((x, k) => x >= 0 && (k === 0 || x > at[k - 1])) && body.indexOf("store.set(KEYS.world, encodeWorld(w))") === at[3], "I8 importSave の順番が「判定 → 世界を書く → 潜行と扉を消す」でない");
 }
 ok(unseal(good, "world").state === "ok", "見出しと検査値の往復");
+
+// ---------- デモは CLI の保存先に触れない（§2） ----------
+// 写しの中で実物のデモを動かす＝もし触れる形に戻っていても、手元の save/ は変わらない。
+{
+  const dir = mkdtempSync(join(tmpdir(), "save-demo-"));
+  try {
+    for (const d of ["src", "content"]) cpSync(join(SRC, "..", d), join(dir, d), { recursive: true });
+    writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+    const save = join(dir, "save"), temp = join(dir, "temp");
+    const ls = () => (existsSync(save) ? JSON.stringify(readdirSync(save).sort().map((n) => [n, readFileSync(join(save, n), "utf-8")])) : "フォルダなし");
+    const cases: [string, string | null][] = [["正常な世界", good], ["壊れた世界", good.slice(0, -2)], ["新しい版の世界", nextRaw], ["保存先が無い", null]];
+    ok(stateOf(good) === "ok" && stateOf(good.slice(0, -2)) === "unreadable" && stateOf(nextRaw) === "newer", "デモ 用意した3つの世界が、正常・破損・新しい版になっていない");
+    for (const [label, raw] of cases) {
+      for (const d of [save, temp]) rmSync(d, { recursive: true, force: true });
+      mkdirSync(temp);
+      if (raw !== null) {
+        mkdirSync(save);
+        for (const [n, v] of [["world.v1.txt", raw], ["world.v1.bak-1.txt", "退避1"], ["world.v1.bak-2.txt", "退避2"], ["world.json", "旧形式"]]) writeFileSync(join(save, n), v);
+      }
+      const before = ls(), r = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", join(dir, "src", "demo.ts")], { encoding: "utf8", cwd: dir, env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
+      ok(r.status === 0 && /一致=true/.test(r.stdout), `デモ ${label}: 往復が通らない（${r.status} ${r.stderr.slice(0, 120)}）`);
+      ok(ls() === before, `デモ ${label}: CLI の保存先が変わった`);
+      ok(readdirSync(temp).length === 0, `デモ ${label}: 一時フォルダが残った`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
 
 report();
 process.exit(FAILS ? 1 : 0);

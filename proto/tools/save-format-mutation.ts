@@ -8,12 +8,19 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const F = "src/save-format.ts", M = "src/web/main.ts", W = "src/world.ts";
+const F = "src/save-format.ts", M = "src/web/main.ts", W = "src/world.ts", D = "src/demo.ts", A = "src/web/audio.ts";
 type Mut = { id: string; what: string; expect: RegExp; edits: [string, string, string][] };
 const MUTS: Mut[] = [
   { id: "I1-a", what: "窓口のキーの確認を外す", expect: /❌ I1 /, edits: [[F, "if (!own.has(k)) throw", "if (false) throw"]] },
   { id: "I1-b", what: "旧キーを消す呼び出しを足す", expect: /自己点検/, edits: [[M, "const booted: BootResult", "localStorage.removeItem(LEGACY_WORLD_KEY);\nconst booted: BootResult"]] },
   { id: "I1-c", what: "窓口を通さず新形式のキーへ書く", expect: /自己点検/, edits: [[M, "    store.set(KEYS.world, encodeWorld(world));\n  } catch {", "    localStorage.setItem(KEYS.world, encodeWorld(world));\n  } catch {"]] },
+  { id: "I1-d", what: "旧キーを別名にして消す", expect: /自己点検 .*旧キーの定数/, edits: [[M, "const booted: BootResult", "const OLD_KEY = LEGACY_WORLD_KEY; localStorage.removeItem(OLD_KEY);\nconst booted: BootResult"]] },
+  { id: "I1-e", what: "表に無いキーの変数で消す", expect: /自己点検 .*removeItem\(OLD_KEY\)/, edits: [[M, "const booted: BootResult", 'const OLD_KEY = "sekitsui." + "world" + ".v0"; localStorage.removeItem(OLD_KEY);\nconst booted: BootResult']] },
+  { id: "I1-f", what: "設定のキーを1つ余分に消す", expect: /自己点検 .*removeItem\(BGM_KEY\)/, edits: [[A, "  try { localStorage.setItem(BGM_KEY", "  try { localStorage.removeItem(BGM_KEY); localStorage.setItem(BGM_KEY"]] },
+  { id: "I1-g", what: "記憶域そのものを別名にする", expect: /自己点検 .*読めない書き方/, edits: [[M, "const booted: BootResult", "const ls = localStorage; ls.clear();\nconst booted: BootResult"]] },
+  { id: "I1-h", what: "設定のキーの値を保存のキーへ替える", expect: /自己点検 .*設定のキー DPAD_KEY/, edits: [[M, 'const DPAD_KEY = "sekitsui.dpad";', "const DPAD_KEY = KEYS.world;"]] },
+  { id: "demo-a", what: "デモを CLI の保存先へ書かせる", expect: /❌ デモ 新しい版の世界: CLI の保存先/, edits: [[D, 'join(saveDir, "world.v1.txt")', 'join(import.meta.dirname, "..", "save", "world.v1.txt")']] },
+  { id: "demo-b", what: "デモの一時フォルダを消さない", expect: /❌ デモ .*一時フォルダが残った/, edits: [[D, "finally { rmSync(saveDir, { recursive: true, force: true }); }", "finally { /* 残す */ }"]] },
   { id: "I2-a", what: "検査値の確認を外す", expect: /I2③/, edits: [[F, "if (checksum(version, kind, json) !== m[3])", "if (false)"]] },
   { id: "I2-b", what: "検査値の対象から版を外す", expect: /I2⑥ 版だけ/, edits: [[F, "[`${version} ${kind} `, json]", "[`${kind} `, json]"]] },
   { id: "I2-c", what: "検査値の対象から種類を外す", expect: /I2⑥ 種類だけ/, edits: [[F, "[`${version} ${kind} `, json]", "[`${version} `, json]"]] },
@@ -44,7 +51,7 @@ const MUTS: Mut[] = [
 function run(edits: Mut["edits"]): { code: number | null; out: string } {
   const dir = mkdtempSync(join(tmpdir(), "save-mut-"));
   try {
-    cpSync(join(ROOT, "src"), join(dir, "src"), { recursive: true });
+    for (const d of ["src", "content"]) cpSync(join(ROOT, d), join(dir, d), { recursive: true });
     cpSync(join(ROOT, "tools", "save-format-check.ts"), join(dir, "tools", "save-format-check.ts"));
     writeFileSync(join(dir, "package.json"), '{"type":"module"}');
     for (const [file, a, b] of edits) {
