@@ -63,11 +63,45 @@ export const BREED_CD = 6;          // 眷属を湧かしたあとの待機手�
 export const MONSTER_HARDCAP = 60;  // フロアの敵総数の上限（breeder の暴走防止）
 // C｜HARDCAP の深度スケール（v0.151.0・2026-07-11 ユーザー承認＝「緊張の持続」FB）：normal/hard は深部で瞬間密度の天井を上げる。
 //   easy＝60 据え置き（快適無双／golden 完全不変＝mods===EASY_MODS を判別）。深度20超で +1/階、最大 +20（深部80）。
-/** その深度がエリアボスの階か（節目＝8の倍数・D8 以降）。genFloor の配置と web の予告/告知/BGM が同じ1本を読む
- *  （RFC rfc-pacing.md Phase A＝判定式が散ると「予告は出るのにボスが居ない」ズレが生まれるため純関数に集約）。 */
+// ───── 区切り（段階1・1b／design-snapshot 4-16B）─────
+//   10階で1区切り。5階目に関所、10階目に主。「主が立つ階か」を決めるのはここだけ＝枠の予約・配置・web の予告/告知/BGM・検査が同じ関数を読む
+//   （式が散ると「予告は出るのに主が居ない」ズレが生まれる。tools/stage1-frame-check.ts が全出現を照合する）。
+export const SEGMENT_LEN = 10;
+/** 区切りの主の階か（10の倍数）。奉献の潜行かどうかは見ない＝配置と枠の予約は areaBossAt を使う。 */
 export function isBossDepth(depth: number): boolean {
-  return depth >= 8 && depth % 8 === 0;
+  return depth >= SEGMENT_LEN && depth % SEGMENT_LEN === 0;
 }
+/** 関所の階か（5・15・25…）。 */
+export function isGateDepth(depth: number): boolean {
+  return depth % SEGMENT_LEN === SEGMENT_LEN / 2;
+}
+/** この階に区切りの主を置くか。奉献の潜行（abyss）は深淵の主だけが居るので置かない。 */
+export function areaBossAt(depth: number, opts?: { abyss?: boolean }): boolean {
+  return isBossDepth(depth) && !opts?.abyss;
+}
+/** 省略できない個体（主・関所・深淵の主）の数。通常敵の目標数から先に枠を空ける。 */
+export function requiredSlots(depth: number, opts?: { abyss?: boolean }): number {
+  return (areaBossAt(depth, opts) ? 1 : 0) + (isGateDepth(depth) ? 1 : 0) + (opts?.abyss ? 1 : 0);
+}
+/** 階の寸法。深いほど広く、深度24（60×66）で止める。 */
+export const DIMS_STOP_DEPTH = 24;
+export const floorDims = (depth: number) => ({ w: 36 + Math.min(depth, DIMS_STOP_DEPTH), h: 42 + Math.min(depth, DIMS_STOP_DEPTH) });
+/** 通常敵の目標数の計算にだけ使う寸法（深度50まで伸びる）。広さを止めても敵の数は変えないため、実際の寸法と分ける。 */
+export const countDims = (depth: number) => ({ w: 36 + Math.min(depth, 50), h: 42 + Math.min(depth, 50) });
+/** 通常の配置の基準数（上限を掛ける前）。web の「先見」も読む。 */
+export function baseCount(depth: number): number {
+  const d = countDims(depth);
+  return Math.round((d.w * d.h) / 120) + Math.floor(depth / 3);
+}
+/** 通常の配置の目標数。 */
+export function normalTarget(depth: number, mods: DifficultyMods, opts?: { abyss?: boolean }): number {
+  const countCap = depth > 50 ? 42 + Math.min(18, depth - 50) : 42; // 深淵帯ギア：深度50超は包囲も増す
+  return Math.min(baseCount(depth), countCap, monsterHardcap(depth, mods) - requiredSlots(depth, opts)); // 必須の個体の枠を先に空ける＝総数は上限を超えない
+}
+
+/** 生成の記録（検査だけが読む・保存しない）。種類ごとの目標数・置けた数・置けなかった数（空きマスが無い／上限に達した）。 */
+export interface SpawnTally { want: number; placed: number; noSpace: number; capped: number }
+export type SpawnReport = Partial<Record<"normal" | "fodder" | "escort" | "elite" | "gate" | "lord", SpawnTally>>;
 
 export function monsterHardcap(depth: number, mods: DifficultyMods): number {
   if (mods === EASY_MODS) return MONSTER_HARDCAP;
@@ -248,7 +282,8 @@ export interface Monster extends Pos {
   weak?: number;                 // >0 の間は攻撃力減（蝕み：4-11F③）。減算量は WEAK_AMT
   poison?: number;               // >0 の間は毎手 poisonDmg を受ける（腐喰＝継続ダメ：4-11F③）
   poisonDmg?: number;            // 腐喰の1手あたりダメージ（詠唱時の理で決まる）
-  boss?: "elite" | "area";       // 中ボス（奥の強敵）／エリアボス（節目の山場）：4-11F
+  boss?: "elite" | "area" | "gate"; // 中ボス（奥の強敵）／主（区切りの10階目）／関所（5階目）：4-11F・4-16B
+  native?: boolean;              // 階の生成時に置かれた通常敵（通常の配置・群れの増量・取り巻き）。主・関所・中ボスと、あとから湧いた個体には付けない
   fossilId?: string;             // 出自の化石（敵性化した探索者）。⑤鎮め筋の対象（4-11D）
   breedCd?: number;              // breeder：眷属を湧かしたあとの待機手数（4-11G）
   chargeCd?: number;             // charge：突進後のクールダウン（毎手 charge しない）
@@ -318,6 +353,7 @@ export interface Floor {
     shadeId?: string; purified?: boolean;                            // 呪詛：怨念の影（floor.monsters に注入済みの敵 id）／鎮魂で浄化済みか
   } | null;
   hazards?: { x: number; y: number; kind: "fire" | "venom" | "crumble" | "miasma" | "frost"; cracked?: number; turns?: number; src?: string }[]; // 地形ハザード（v0.128.0／v0.130.0 で frost・turns 追加）：web が enterFloor 初訪で seeded 配置＝engine 非使用＝golden 安全（aurelSite と同じパターン）。cracked＝崩れかけの床の崩落カウントダウン。frost＝術で敷く鈍化の霧。turns＝寿命（術で敷いた地形は毎手デクリメント→0 で消滅・自然配置は undefined＝恒久）。src＝所有ID（v0.165.0/P2-E）：残響由来の霧("echo")を自然ハザードと区別＝鎮魂は当該残響由来だけを消す・dive ローカル（DiveSnapshot 内）＝World/Fossil・SAVE_VERSION 不変。
+  spawned?: number;              // 生成時に native を付けた個体の数
   diff?: DifficultyMods;         // このフロアの難易度係数（genFloor で焼き込む。動的スポーン＝追手/眷属が読む）。未設定＝easy。
 }
 
@@ -341,16 +377,18 @@ function randomTileInRoom(f: Floor, rng: Rng, r: Room, avoid: Pos, minDist: numb
   return null;
 }
 
-export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; fodderMul?: number; shapedWeight?: number; burstWeight?: number; roomBias?: number; routeGuards?: number }): Floor {
+export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; fodderMul?: number; shapedWeight?: number; burstWeight?: number; roomBias?: number; routeGuards?: number }, report?: SpawnReport): Floor {
   // seed に潜行回数(diveCount)を混ぜる＝同一世代でも潜行ごとに別ダンジョン（生還→再潜行での宝箱/XP farm を根絶）。
   const rng = makeRng((world.seed ^ (depth * 2654435761) ^ (world.generation * 97) ^ ((world.diveCount ?? 0) * 40503) ^ (opts?.abyss ? 0x5eed : 0)) >>> 0);
   const mods = diffMods(world.difficulty); // 難易度係数（4-11H）。easy＝×1.0＝従来値（golden 不変）。
-  // マップ寸法：深いほど広い（毎回ランダムな形）。常に VIEW より大きく、カメラがスクロールする。
-  // 旧 24+/28+（最大50×54）は手狭との FB を受け拡張（2026-06-17）。深度50で頭打ち＝最大 86×92（≒7,912・約2.9倍）。
-  // 部屋数/敵数/宝箱は面積比で自動追従＝広いほど探索量が増え手応えになる（じっくり攻略）。
-  // 深淵帯（帰還の試練）もフル寸法（深蝕リワーク v2＝累積は術使用のみ＝広さで死なないため縮小不要）。
-  const W = 36 + Math.min(depth, 50);
-  const H = 42 + Math.min(depth, 50);
+  // マップ寸法：深いほど広い（毎回ランダムな形）。常に VIEW より大きく、カメラがスクロールする。深度24で頭打ち（4-16C）。
+  // 部屋数と宝箱は実際の面積に追従する。通常敵の数だけは countDims から決める＝広さを止めても減らさない。
+  const { w: W, h: H } = floorDims(depth);
+  const tally = (k: keyof SpawnReport): SpawnTally => {
+    const t: SpawnTally = { want: 0, placed: 0, noSpace: 0, capped: 0 };
+    if (report) report[k] = t;
+    return t;
+  };
   const tiles: Tile[] = new Array(W * H).fill(0);
   const gi = (x: number, y: number) => y * W + x;
   const rooms: Room[] = [];
@@ -452,12 +490,8 @@ export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; 
       : k.ability && SHAPED_ABILITIES.has(k.ability) ? shapedWeight : 1;
     for (let j = 0; j < w; j++) spawnPool.push(k);
   }
-  const countCap = depth > 50 ? 42 + Math.min(18, depth - 50) : 42; // 深淵帯ギア：深度50超は包囲も増す（depth≤50＝42＝golden 不変）
-  // ★hardcap 厳守（2026-07-16 バグ修正）：必須ボス（エリアボス＝8の倍数階／深淵の主＝abyss 階・両立し得る）は省略できないので、
-  //   main count で先にその枠を予約する＝main+ボス が hardcap を超えない（深部で count が上限に達する帯＝例 depth80×easy で 61>60 を是正）。
-  //   easy の bossSlots 該当は深度72/80/88/96 等の深部のみ（浅深度は count が countCap 未満で無影響）＝golden 深度（≤42・非ボス階）は bossSlots=0＝byte 不変。
-  const bossSlots = (isBossDepth(depth) ? 1 : 0) + (opts?.abyss ? 1 : 0);
-  const count = Math.min(Math.round((W * H) / 120) + Math.floor(depth / 3), countCap, monsterHardcap(depth, mods) - bossSlots); // 出現率・上限を拡張面積に追従（20→42→深部60）＋必須ボス枠を予約
+  // 目標数は上限・必須の個体の枠まで織り込み済み（normalTarget）。主・関所・深淵の主は省略できないので、main count で先に枠を空ける。
+  const count = normalTarget(depth, mods, opts);
   // A｜部屋の広さ比例＋大部屋集中配置（v0.151.0・2026-07-11 ユーザー承認＝「1対1が多い／広い部屋がスカスカ」FB・normal/hard 限定）：
   //   従来は全域ランダム散布ゆえ敵が薄く散り「1対1」になりがち。面積比で全室に薄く撒くとマップが部屋過多で1室~1体のまま緊張が出ない
   //   （sim 実測）。そこで normal/hard は敵の大半（`ROOM_BIAS`）を「大きい部屋から順に密度上限まで詰める」＝少数の部屋が確実に“戦場”に
@@ -481,6 +515,7 @@ export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; 
     }
   }
   let ri = 0;
+  const tNormal = tally("normal"); tNormal.want = count;
   const scatterPlaced: Monster[] = []; // 全域散布枠で置かれた敵（下の主経路ガードが再配置対象に使う。easy はガード不発＝未使用）
   for (let i = 0; i < count; i++) {
     const kind = scaleKind(spawnPool[rng.int(spawnPool.length)], depth, mods); // 深度係数＋難易度を焼き込む（HP/dmg/XP連動）
@@ -488,10 +523,10 @@ export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; 
     const scatter = !p;
     if (!p) p = randomFloorAway(floor, rng, stairsUp, 5); // 集中枠を使い切ったら＝従来どおり全域散布（通路・主経路の保険）
     if (p) {
-      const m: Monster = { id: `m${depth}_${i}`, kind, hp: kind.hp, x: p.x, y: p.y, awake: false, intent: null };
-      floor.monsters.push(m);
+      const m: Monster = { id: `m${depth}_${i}`, kind, hp: kind.hp, x: p.x, y: p.y, awake: false, intent: null, native: true };
+      floor.monsters.push(m); tNormal.placed++;
       if (scatter) scatterPlaced.push(m);
-    }
+    } else tNormal.noSpace++;
   }
 
   // PR3｜主経路ガード＝既存敵の再配置（v0.152.0・2026-07-12 ユーザー承認・外部レビュー統合案）：
@@ -556,21 +591,33 @@ export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; 
     }
   }
 
-  // ---------- ボス配置（4-11F：エリアボス＝深度節目で下り階段を守る／中ボス＝奥の部屋の強敵） ----------
-  if (isBossDepth(depth)) {
+  // ---------- 主・関所・中ボス（4-11F・4-16B：主＝10階目で下り階段を守る／関所＝5階目で同じく／中ボス＝それ以外の階の奥の強敵） ----------
+  // 関所と中ボスの個体：その深度の最上位種（深度＋難易度スケール済み）を、雑魚と主の中間まで強める。
+  const strong = (key: string, title: string): MonsterKind => {
+    const base = scaleKind(pool.reduce((a, b) => (b.tier > a.tier ? b : a)), depth, mods);
+    return { ...base, key: `${key}${depth}`, name: `${title}${base.name}`, hp: Math.round(base.hp * 2), dmg: base.dmg + 1, tier: Math.min(5, base.tier + 1) };
+  };
+  if (areaBossAt(depth, opts)) {
+    const t = tally("lord"); t.want = 1;
     const { kind, fossilId } = makeAreaBoss(world, depth, rng);
     const bp = freeFloorNear(floor, stairsDown);
-    if (bp) floor.monsters.push({ id: `boss${depth}`, kind, hp: kind.hp, x: bp.x, y: bp.y, awake: true, intent: null, boss: "area", fossilId });
+    if (bp) { floor.monsters.push({ id: `boss${depth}`, kind, hp: kind.hp, x: bp.x, y: bp.y, awake: true, intent: null, boss: "area", fossilId }); t.placed++; }
+    else t.noSpace++;
+  } else if (isGateDepth(depth)) { // 段階1は仮の個体（中ボスと同じ作り）。固有の戦い方は段階3
+    const t = tally("gate"); t.want = 1;
+    const kind = strong("gate", "関守の");
+    const p = freeFloorNear(floor, stairsDown);
+    if (p) { floor.monsters.push({ id: `gate${depth}`, kind, hp: kind.hp, x: p.x, y: p.y, awake: false, intent: null, boss: "gate" }); t.placed++; }
+    else t.noSpace++;
   } else if (depth >= 5 && rng.next() < 0.3) {
-    const base = scaleKind(pool.reduce((a, b) => (b.tier > a.tier ? b : a)), depth, mods); // 深度＋難易度スケール済みの最上位種
-    const kind: MonsterKind = {
-      ...base, key: `elite${depth}`, name: `手負いの${base.name}`,
-      hp: Math.round(base.hp * 2), dmg: base.dmg + 1, tier: Math.min(5, base.tier + 1), // 雑魚と area ボスの中間
-    };
+    const t = tally("elite"); t.want = 1;
+    const kind = strong("elite", "手負いの");
     const p = randomFloorAway(floor, rng, stairsUp, 8);
-    // ★hardcap 厳守（2026-07-16 バグ修正）：elite は任意（rng<0.3）ゆえ枠予約でなく push を上限で抑制＝深部の elite 階（8の倍数でない・count が
+    // ★hardcap 厳守（2026-07-16 バグ修正）：elite は任意（rng<0.3）ゆえ枠予約でなく push を上限で抑制＝深部の elite 階（主も関所も無い・count が
     //   上限に達する帯）で hardcap 超過を防ぐ。rng 消費（rng.next()/scaleKind/randomFloorAway）は全て通し、最後の push だけ抑制＝golden 深度は敵数<60 で push 発生＝一致。
-    if (p && floor.monsters.length < monsterHardcap(depth, mods)) floor.monsters.push({ id: `elite${depth}`, kind, hp: kind.hp, x: p.x, y: p.y, awake: false, intent: null, boss: "elite" });
+    if (!p) t.noSpace++;
+    else if (floor.monsters.length >= monsterHardcap(depth, mods)) t.capped++;
+    else { floor.monsters.push({ id: `elite${depth}`, kind, hp: kind.hp, x: p.x, y: p.y, awake: false, intent: null, boss: "elite" }); t.placed++; }
   }
 
   // ---------- 宝箱配置（深いほど少し増える。入口から離して＝奥/行き止まりに置く） ----------
@@ -608,6 +655,7 @@ export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; 
       hp: Math.round(kind.hp * 1.4) + 40, dmg: kind.dmg + 2, tier: 5, // area ボス（既に深度スケール済）を更に増強
     };
     const bp = freeFloorNear(floor, stairsDown) ?? stairsDown;
+    const t = tally("lord"); t.want = 1; t.placed = 1;
     floor.monsters.push({ id: "abyss_lord", kind: lord, hp: lord.hp, x: bp.x, y: bp.y, awake: true, intent: null, boss: "area", fossilId });
     // 聖遺物：主のかたわら（下り階段側＝上り階段＝脱出路から最も遠い）
     const rp = freeFloorNear(floor, bp) ?? bp;
@@ -635,12 +683,13 @@ export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; 
       cap -= escortReserve;
       let budget = Math.max(0, Math.min(Math.round(count * fodderMul), cap));
       cap += escortReserve; // fodder budget は予約分を除いた枠で確定済み＝ここで枠を戻して護衛に回す（fodder はこの後 budget を超えては置かない）
+      const tFodder = tally("fodder"), tEscort = tally("escort"); tFodder.want = budget;
       let fi = 0;
       const placeFodderAt = (p: Pos | null): boolean => {
         if (!p || cap <= 0) return false;
         const kind = scaleKind(fodderPool[rng.int(fodderPool.length)], depth, mods); // 深度＋難易度を焼き込む（HP/dmg/XP連動）
-        floor.monsters.push({ id: `f${depth}_${fi++}`, kind, hp: kind.hp, x: p.x, y: p.y, awake: false, intent: null });
-        cap--;
+        floor.monsters.push({ id: `f${depth}_${fi++}`, kind, hp: kind.hp, x: p.x, y: p.y, awake: false, intent: null, native: true });
+        cap--; tFodder.placed++;
         return true;
       };
       // クラスタ：開始部屋(0)・ボス/下り部屋(farIdx)を除く、塊が収まる広さ(≥12)の部屋を決定論シャッフルして中心に固める。
@@ -667,31 +716,39 @@ export function genFloor(world: World, depth: number, opts?: { abyss?: boolean; 
           }
         }
         if (placed > 0 && escortPool.length) {
-          const escortCount = clusterEscortCount(depth);
+          const escortCount = clusterEscortCount(depth), before = tEscort.placed;
+          tEscort.want += escortCount;
           for (let ec = 0; ec < escortCount && cap > 0; ec++) {
             const ep = freeFloorNear(floor, c);
             if (!ep) break;
             const ek = scaleKind(escortPool[rng.int(escortPool.length)], depth, mods);
-            floor.monsters.push({ id: `esc${depth}_${ei++}`, kind: ek, hp: ek.hp, x: ep.x, y: ep.y, awake: false, intent: null });
-            cap--;
+            floor.monsters.push({ id: `esc${depth}_${ei++}`, kind: ek, hp: ek.hp, x: ep.x, y: ep.y, awake: false, intent: null, native: true });
+            cap--; tEscort.placed++;
           }
+          const short = escortCount - (tEscort.placed - before);
+          if (cap <= 0) tEscort.capped += short; else tEscort.noSpace += short;
         }
       }
       // 残りは従来どおり全域に散布（randomFloorAway＝マップ全域・開始から5マス以上）。
       while (budget > 0) { if (!placeFodderAt(randomFloorAway(floor, rng, stairsUp, 5))) break; budget--; }
+      if (budget > 0) { if (cap <= 0) tFodder.capped = budget; else tFodder.noSpace = budget; }
       // 散布護衛（PR2）：クラスタに限らずマップ全域へ数体＝@の実際の経路と交差する確率を確保。
       if (escortPool.length) {
-        const scatterCount = scatterEscortCount(depth);
+        const scatterCount = scatterEscortCount(depth), before = tEscort.placed;
+        tEscort.want += scatterCount;
         for (let ec = 0; ec < scatterCount && cap > 0; ec++) {
           const ep = randomFloorAway(floor, rng, stairsUp, 5);
           if (!ep) break;
           const ek = scaleKind(escortPool[rng.int(escortPool.length)], depth, mods);
-          floor.monsters.push({ id: `esc${depth}_${ei++}`, kind: ek, hp: ek.hp, x: ep.x, y: ep.y, awake: false, intent: null });
-          cap--;
+          floor.monsters.push({ id: `esc${depth}_${ei++}`, kind: ek, hp: ek.hp, x: ep.x, y: ep.y, awake: false, intent: null, native: true });
+          cap--; tEscort.placed++;
         }
+        const short = scatterCount - (tEscort.placed - before);
+        if (cap <= 0) tEscort.capped += short; else tEscort.noSpace += short;
       }
     }
   }
+  floor.spawned = floor.monsters.filter((m) => m.native).length;
   return floor;
 }
 

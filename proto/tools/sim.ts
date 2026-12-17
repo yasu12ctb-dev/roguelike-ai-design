@@ -1,7 +1,8 @@
 // 終始シビア数値の純算術検証（ボット不要・式そのものを評価）。実行: node --experimental-strip-types tools/sim.ts
 // 設計意図「Lv≈深度」を前提に、各深度で (1)1v1 交換比 (2)XP ペーシング (3)迷宮規模 を表化。
 import { maxHp, meleeDmg, xpToNext, xpForKill, XP_KILL_MUL } from "../src/progression.ts";
-import { regularHpAt, depthDmgBonus } from "../src/dungeon.ts";
+import { regularHpAt, depthDmgBonus, floorDims, normalTarget } from "../src/dungeon.ts";
+import { DIFFICULTY } from "../src/difficulty.ts";
 import type { Character } from "../src/types.ts";
 
 // レベルLの「均衡近接ビルド」キャラ（体/力を交互に投資・武器なし）。
@@ -42,8 +43,7 @@ for (const d of [1, 3, 5, 8, 10, 15, 20, 25, 30, 40]) {
   const need = xpToNext(d);
   const kxp = xpForKill(regularHpAt(d));
   const killsPerLv = need / kxp;
-  const W = 36 + Math.min(d, 50), H = 42 + Math.min(d, 50);
-  const monCount = Math.min(Math.round((W * H) / 120) + Math.floor(d / 3), 42);
+  const monCount = normalTarget(d, DIFFICULTY.easy);
   const slack = monCount / killsPerLv;
   console.log(
     `D${String(d).padStart(2)}   | ${String(need).padStart(4)}        | ${String(kxp).padStart(3)}     |`
@@ -53,9 +53,9 @@ for (const d of [1, 3, 5, 8, 10, 15, 20, 25, 30, 40]) {
 console.log("\n=== ③ 迷宮規模（探索量＝下り階段の見つけにくさ）===");
 console.log("depth | 寸法 W×H | 床面積目安 | 部屋数 | 敵数 | 宝箱  ※1マス幅L字通路・全可視ではない");
 for (const d of [1, 5, 10, 20, 30, 40, 50]) {
-  const W = 36 + Math.min(d, 50), H = 42 + Math.min(d, 50);
+  const { w: W, h: H } = floorDims(d);
   const rooms = Math.max(8, Math.round((W * H) / 72));
-  const monCount = Math.min(Math.round((W * H) / 120) + Math.floor(d / 3), 42);
+  const monCount = normalTarget(d, DIFFICULTY.easy);
   const chest = Math.max(2, Math.round((W * H) / 1300)) + Math.min(d >> 4, 2);
   console.log(`D${String(d).padStart(2)}   | ${W}×${H}  | ${W * H} 区画 | ~${rooms}    | ${monCount}   | ~${chest}`);
 }

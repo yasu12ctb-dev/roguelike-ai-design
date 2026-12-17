@@ -97,21 +97,95 @@ const promptAt = async (d) => {
   await closeSheet();
   return got;
 };
-const p7 = await promptAt(7); // 次＝D8＝節目
-const p6 = await promptAt(6); // 次＝D7＝通常
-ok("A1 節目の直前でシートが開く", p7.shown && /深度8/.test(p7.txt), JSON.stringify(p7.txt.slice(0, 30)));
-ok("A1 次が節目の層なら気配の一行が出る", /節目の層/.test(p7.txt), JSON.stringify(p7.txt.slice(0, 60)));
-ok("A1 通常の層でシートが開く", p6.shown && /深度7/.test(p6.txt), JSON.stringify(p6.txt.slice(0, 30)));
-ok("A1 通常の層では出ない", !/節目の層/.test(p6.txt), JSON.stringify(p6.txt.slice(0, 40)));
-ok("A1 「主がいる」と断定しない・報酬を予告しない", !/主が|報酬|宝|得られ/.test(p7.txt));
+const pLord = await promptAt(9); // 次＝D10＝主の階
+const pPlain = await promptAt(6); // 次＝D7＝通常
+ok("A1 節目の直前でシートが開く", pLord.shown && /深度10/.test(pLord.txt), JSON.stringify(pLord.txt.slice(0, 30)));
+ok("A1 次が節目の層なら気配の一行が出る", /節目の層/.test(pLord.txt), JSON.stringify(pLord.txt.slice(0, 60)));
+ok("A1 通常の層でシートが開く", pPlain.shown && /深度7/.test(pPlain.txt), JSON.stringify(pPlain.txt.slice(0, 30)));
+ok("A1 通常の層では出ない", !/節目の層/.test(pPlain.txt), JSON.stringify(pPlain.txt.slice(0, 40)));
+ok("A1 「主がいる」と断定しない・報酬を予告しない", !/主が|報酬|宝|得られ/.test(pLord.txt));
+
+// ── 関所（5階目・段階1の 1b）：中ボスと同じ扱い＝主の予告・告知・曲・帰還の扉は出ない。
+const pGate = await promptAt(4);
+ok("G1 関所の手前では、主の気配の一行を出さない", pGate.shown && /深度5/.test(pGate.txt) && !/節目の層/.test(pGate.txt), JSON.stringify(pGate.txt.slice(0, 40)));
+const gate = await go(5);
+ok("G2 関所の個体が下り階段のそばに居る・主は居ない", !!gate.gateAt && /^関守の/.test(gate.gateAt.name) && gate.bossAlive === false && await page.evaluate((g) => { const s = (window).__hazTest.dump(); return Math.max(Math.abs(g.x - s.sd.x), Math.abs(g.y - s.sd.y)) <= 5; }, gate.gateAt), JSON.stringify(gate.gateAt));
+const gateSeen = await page.evaluate(() => {
+  const t = (window).__hazTest, s = t.dump(), g = t.bossPhaseA().gateAt;
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const x = g.x + dx, y = g.y + dy;
+    if (s.tiles[y * s.w + x] === 1 && !s.mons.some((m) => m.x === x && m.y === y)) { t.movePlayer(x - s.px, y - s.py); t.step(); return true; }
+  }
+  return false;
+});
+await page.waitForTimeout(300);
+const g2 = await page.evaluate(() => ({ ...(window).__hazTest.bossPhaseA(), elite: document.querySelectorAll(".g-elite").length }));
+ok("G3 隣まで行くと強敵の色で見える。主の名乗りと曲は出ない", gateSeen && g2.elite >= 1 && g2.bgm === "dungeon" && !g2.introSeen && !/節目の層/.test(gate.banner), `elite=${g2.elite} bgm=${g2.bgm}`);
+const gateKilled = await page.evaluate(() => (window).__hazTest.killAreaBoss("gate"));
+await page.waitForTimeout(200);
+const g3 = await page.evaluate(() => (window).__hazTest.bossPhaseA());
+ok("G4 倒すと記録に残り、主を越えた扱いにはならない", gateKilled && g3.logs.some((l) => /関守の.*を打ち倒した/.test(l)) && !g3.logs.some((l) => /主を越えた/.test(l)) && !g3.hasReturnDoor && g3.gateAt === null);
+
+// ── 先見：告げる内容が実際の階と合うこと。届くのは深度50の階まで。届かないときは深蝕も手番も取らない。
+const readSheet = () => page.evaluate(() => ({ shown: !!document.querySelector("#overlay")?.classList.contains("show"), meta: document.querySelector("#sheetHeadTitle")?.textContent || "", txt: document.querySelector("#sheetText")?.textContent || "" }));
+const foresee = async (d) => { // d＝深度。"abyss"＝奉献の階
+  await closeSheet();
+  await page.evaluate((dd) => { const t = (window).__hazTest; if (dd === "abyss") t.gotoAbyss(); else t.gotoDepth(dd); }, d);
+  await page.waitForTimeout(260);
+  await closeSheet();
+  const cost = () => page.evaluate(() => { const t = (window).__hazTest; return { exp: t.getExposure(), turns: t.wanderState().turns }; });
+  const was = await page.evaluate(() => { const t = (window).__hazTest, d = t.getDifficulty(); t.setDifficulty("normal"); t.clearMons(); t.setExposure(0.1); t.setHp(50); return d; }); // 手番の計数（増援の時計）は easy では動かない
+  const before = await cost();
+  await page.evaluate(() => (window).__hazTest.cast("foresight"));
+  await page.waitForTimeout(250);
+  const sheet = await readSheet();
+  await closeSheet();
+  await page.waitForTimeout(250);
+  const after = await cost();
+  await page.evaluate((d0) => (window).__hazTest.setDifficulty(d0), was);
+  const next = d === "abyss" ? [] : await page.evaluate((n) => (window).__hazTest.floorLords(n), d + 1);
+  return { ...sheet, next, paid: after.exp > before.exp, turns: after.turns - before.turns };
+};
+const f49 = await foresee(49);
+ok("F1 深度49：次の50階の主を告げ、代償と手番を取る", /深度50/.test(f49.txt) && /主の気配/.test(f49.txt) && f49.next.join() === "area" && f49.paid && f49.turns === 1, JSON.stringify(f49));
+const f48 = await foresee(48);
+ok("F2 深度48：次の49階に主は居ないと告げ、代償と手番を取る", /深度49/.test(f48.txt) && !/主の気配/.test(f48.txt) && f48.next.length === 0 && f48.paid && f48.turns === 1, JSON.stringify(f48));
+for (const [d, next, name] of [[50, "", "F3 深度50（次の51階に主は居ない）"], [54, "gate", "F4 深度54（次の55階は関所だけ）"], [59, "area", "F5 深度59（次の60階に主が居ても）"]]) {
+  const r = await foresee(d);
+  ok(`${name}：届かないと告げ、主の気配を言わず、代償も手番も取らない`, r.shown && /届かない/.test(r.txt) && !/主の気配|深度\d/.test(r.txt) && r.next.join() === next && !r.paid && r.turns === 0, JSON.stringify(r));
+}
+const fAbyss = await foresee("abyss");
+ok("F6 奉献の階：底は読めない。代償と手番は今までどおり取る", /深淵帯/.test(fAbyss.txt) && !/主の気配/.test(fAbyss.txt) && fAbyss.paid && fAbyss.turns === 1, JSON.stringify(fAbyss));
+const echoForesee = async (d) => { // 遺言の残響から受け取る先見（術を通らない入口）
+  await closeSheet();
+  await page.evaluate((dd) => (window).__hazTest.gotoDepth(dd), d);
+  await page.waitForTimeout(260);
+  await closeSheet();
+  await page.evaluate(() => { const t = (window).__hazTest; t.clearMons(); t.clearHaz(); t.setTile(1, 0, 1); t.spawnEcho("will", "loss", 1, 0, { note: "先へ行け" }); t.bump(1, 0); });
+  const texts = [];
+  for (let i = 0; i < 12; i++) {
+    await page.waitForTimeout(200);
+    const s = await readSheet();
+    if (!s.shown) { if (texts.length) break; continue; }
+    texts.push(`${s.meta}｜${s.txt}`);
+    const btns = await page.evaluate(() => [...document.querySelectorAll("#sheetButtons button")].map((b) => (b.textContent || "").trim()));
+    const i2 = btns.findIndex((t) => /遺言を読む|受け取る|承知|戻る/.test(t));
+    await page.locator("#sheetButtons button").nth(i2 >= 0 ? i2 : btns.length - 1).click().catch(() => {});
+  }
+  return texts.filter((t) => t.startsWith("先見")).join("\n");
+};
+const e49 = await echoForesee(49), e50 = await echoForesee(50), e54 = await echoForesee(54);
+ok("F7 残響の先見も、深度49では50階の主を告げる", /深度50/.test(e49) && /主の気配/.test(e49), JSON.stringify(e49));
+ok("F8 残響の先見も、深度50・54では届かないと告げる", [e50, e54].every((t) => /届かない/.test(t) && !/主の気配/.test(t)), JSON.stringify([e50, e54]));
+await closeSheet();
 
 // ── A2/A4：節目の層に入って主を視認したら、一度だけ告知＋バナー副題＋主の曲。
-const d8enter = await go(8);
+const lordEnter = await go(10);
 const introLines = (s) => s.logs.filter((l) => /この層の主/.test(l)).length;
-ok("A2 節目の層＝バナーに副題が付く", /節目の層/.test(d8enter.banner), JSON.stringify(d8enter.banner));
-ok("A2 主が配置されている", d8enter.bossAlive === true);
-ok("A2 入った瞬間は告知しない（主はまだ視界の外＝階段の傍に居る）", d8enter.introSeen === false && introLines(d8enter) === 0);
-ok("A4 視認前は迷宮の曲のまま", d8enter.bgm === "dungeon", `bgm=${d8enter.bgm}`);
+ok("A2 節目の層＝バナーに副題が付く", /節目の層/.test(lordEnter.banner), JSON.stringify(lordEnter.banner));
+ok("A2 主が配置されている", lordEnter.bossAlive === true);
+ok("A2 入った瞬間は告知しない（主はまだ視界の外＝階段の傍に居る）", lordEnter.introSeen === false && introLines(lordEnter) === 0);
+ok("A4 視認前は迷宮の曲のまま", lordEnter.bgm === "dungeon", `bgm=${lordEnter.bgm}`);
 
 // 主の隣まで進んで視界に入れる（実 FOV で判定される）。
 const seeBoss = async () => {
@@ -129,22 +203,22 @@ const seeBoss = async () => {
   return at;
 };
 await seeBoss();
-const d8 = await page.evaluate(() => (window).__hazTest.bossPhaseA());
-ok("A2 初視認で告知が出る（1回）", d8.introSeen && introLines(d8) === 1, `seen=${d8.introSeen} lines=${introLines(d8)}`);
-ok("A4 主の曲へ切り替わる", d8.bgm === "boss", `bgm=${d8.bgm}`);
+const lordSeen = await page.evaluate(() => (window).__hazTest.bossPhaseA());
+ok("A2 初視認で告知が出る（1回）", lordSeen.introSeen && introLines(lordSeen) === 1, `seen=${lordSeen.introSeen} lines=${introLines(lordSeen)}`);
+ok("A4 主の曲へ切り替わる", lordSeen.bgm === "boss", `bgm=${lordSeen.bgm}`);
 ok("A2 盤面には何も描かない（予告マスを覆う新クラスが無い）",
   (await page.evaluate(() => document.querySelectorAll(".cell.boss-intro, .cell.boss-climax").length)) === 0);
 
 // ── 通常の層ではどれも出ない。
-const d9 = await go(9);
-ok("A2 通常の層はバナー副題なし", !/節目の層/.test(d9.banner), JSON.stringify(d9.banner));
-ok("A4 通常の層は迷宮の曲", d9.bgm === "dungeon", `bgm=${d9.bgm}`);
+const plain = await go(11);
+ok("A2 通常の層はバナー副題なし", !/節目の層/.test(plain.banner), JSON.stringify(plain.banner));
+ok("A4 通常の層は迷宮の曲", plain.bgm === "dungeon", `bgm=${plain.bgm}`);
 
-// ── 一度きり：同じ潜行内で D8 へ戻っても再放送しない（floorCache が階を保持＝bossIntroSeen も残る）。
-const d8b = await go(8);
-ok("A2 再訪でも告知は増えない（一度きり）", introLines(d8b) === 1, `lines=${introLines(d8b)}`);
-ok("A2 再訪でも introSeen は立ったまま", d8b.introSeen === true);
-ok("A4 再訪で主が生きていれば曲は主のまま（視界に依らない＝物陰でちらつかない）", d8b.bgm === "boss", `bgm=${d8b.bgm}`);
+// ── 一度きり：同じ潜行内で D10 へ戻っても再放送しない（floorCache が階を保持＝bossIntroSeen も残る）。
+const lordAgain = await go(10);
+ok("A2 再訪でも告知は増えない（一度きり）", introLines(lordAgain) === 1, `lines=${introLines(lordAgain)}`);
+ok("A2 再訪でも introSeen は立ったまま", lordAgain.introSeen === true);
+ok("A4 再訪で主が生きていれば曲は主のまま（視界に依らない＝物陰でちらつかない）", lordAgain.bgm === "boss", `bgm=${lordAgain.bgm}`);
 
 // ── A4 多重生成の回帰（Codex 検収 P1）：1経路で場面が何回切り替わるかを数える。
 //    最終の場面名だけ見ても boss→dungeon→boss の重なりは見抜けない＝切り替え列そのものを固定する。
@@ -154,12 +228,12 @@ const switchesFor = async (fn) => {
   await page.waitForTimeout(260);
   return page.evaluate(() => (window).__hazTest.bossPhaseA().bgmLog);
 };
-const swRevisit = await switchesFor(async () => { await page.evaluate(() => (window).__hazTest.gotoDepth(9)); await page.waitForTimeout(240); await page.evaluate(() => (window).__hazTest.gotoDepth(8)); });
+const swRevisit = await switchesFor(async () => { await page.evaluate(() => (window).__hazTest.gotoDepth(11)); await page.waitForTimeout(240); await page.evaluate(() => (window).__hazTest.gotoDepth(10)); });
 ok("A4 通常の層→主の層の再訪で、場面の切り替えは各1回だけ", JSON.stringify(swRevisit) === JSON.stringify(["dungeon", "boss"]), JSON.stringify(swRevisit));
 const swTurn = await switchesFor(async () => { await page.evaluate(() => (window).__hazTest.step()); });
 ok("A4 主の階で手番を進めても再生成しない（切り替え0回）", swTurn.length === 0, JSON.stringify(swTurn));
 
-// ── A3/A4：決着で「越えた」一行＋曲が迷宮へ戻る（D8 は帯の境界なので追加の一行）。
+// ── A3/A4：決着で「越えた」一行＋曲が迷宮へ戻る。
 const killed = await page.evaluate(() => (window).__hazTest.killAreaBoss());
 await page.waitForTimeout(200);
 // 縁ある主は「討つ／鎮める／名を呼ぶ」の3択シートを通る＝手番を進めて開かせ、「討つ」を選ぶ。
@@ -175,7 +249,7 @@ for (let i = 0; i < 6; i++) {
 const after = await page.evaluate(() => (window).__hazTest.bossPhaseA());
 ok("A3 主を討てた", killed === true);
 ok("A3 「主を越えた。」が出る", after.logs.some((l) => /主を越えた/.test(l)));
-ok("A3 D8 は帯の境界の一行が付く", after.logs.some((l) => /浅層ではない/.test(l)));
+ok("A3 帯の境界の一行（旧 D8 の文言）は出ない", !after.logs.some((l) => /浅層ではない/.test(l)));
 ok("A4 決着で迷宮の曲へ戻る", after.bgm === "dungeon", `bgm=${after.bgm}`);
 ok("A3 主は盤上から消えている", after.bossAlive === false);
 
@@ -190,10 +264,10 @@ for (let i = 0; i < 60; i++) {
   await page.waitForTimeout(90);
 }
 const resumed = await page.evaluate(() => (window).__hazTest?.bossPhaseA?.() ?? null);
-if (resumed && resumed.depth === 8) {
+if (resumed && resumed.depth === 10) {
   ok("A2 再開後も告知は増えない（bossIntroSeen が直列化されている）", introLines(resumed) <= 1, `lines=${introLines(resumed)}`);
 } else {
-  ok("A2 再開後の検査（深度8へ復帰できた場合のみ）", true, `depth=${resumed ? resumed.depth : "n/a"}＝スキップ`);
+  ok("A2 再開後の検査（深度10へ復帰できた場合のみ）", true, `depth=${resumed ? resumed.depth : "n/a"}＝スキップ`);
 }
 
 ok("例外・console.error ゼロ", errors.length === 0, errors.slice(0, 3).join(" / "));
