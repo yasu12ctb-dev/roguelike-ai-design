@@ -5,7 +5,8 @@
 //     普通＝下り階段が見つかるまで探索し、見えた箱は全部開け、起きて寄ってきた敵と戦う。関所と主は倒す
 //     丁寧＝階の全部を見て回り、見えた敵を全部倒す
 //   空振りの救済（1d）は、深度1から続けて降りたものとして数える（階へ入るたびに続いた階数が1増える）。
-//   階の中で箱と敵のどちらが先かで救済の効き方が変わるので、両端（箱を全部先に開ける／敵を全部先に倒す）を並べる。
+//   階の中で箱と敵のどちらが先かで救済の効き方が変わるので、両端を並べる。
+//     箱が先＝箱を全部開けてから倒す／敵が先＝通常敵・中ボス・関所・主を全部倒してから箱を開ける（確定の品で数が 0 に戻ったあとの箱は救済にならない）
 // 実行: node --experimental-strip-types tools/drop-play.ts [世界の数=20] [抽選の数=300]
 import { bfsPath, computeFov, genFloor, isBossDepth, isGateDepth, mapIdx, planMonsters, resolveMonsters, type Floor, type Pos } from "../src/dungeon.ts";
 import { loadContent } from "../src/content-node.ts";
@@ -115,10 +116,13 @@ const now = (order: "箱が先" | "敵が先" | null): Roll => (t, rng, kept) =>
   const g: Got = { kill: 0, chest: 0, elite: 0, fixed: 0, relic: 0, pity: 0 }, trail = order ? kept : { floors: 0 };
   const kills = () => { for (let i = 0; i < t.tiers.length; i++) if (rollKillGear(t, { native: true }, rng, trail)) g.kill++; };
   const chests = () => { for (let i = 0; i < t.chests; i++) { if (!order) trail.floors = 0; const due = trail.floors > DRY_FLOORS_MAX, l = rollChest(t.depth, rng, trail, { keepsake: () => 1, story: () => 1 }); if ("item" in l) { g.chest++; if (l.kind === "artifact") g.relic++; else if (due) g.pity++; } } };
+  const bosses = () => { for (const b of t.boss) { const r = rollBossGear(t.depth, b, rng, trail), n = (r.gear ? 1 : 0) + (r.artifact ? 1 : 0); if (b === "elite") g.elite += n; else g.fixed += n; if (r.artifact) g.relic++; } };
+  // 箱が先＝宝箱 → 通常敵 → 中ボス・関所・主。敵が先＝通常敵 → 中ボス・関所・主 → 宝箱。救済なしは前と同じ順（通常敵 → 宝箱 → 主など）
   if (order === "箱が先") chests();
   kills();
+  if (order === "敵が先") bosses();
   if (order !== "箱が先") chests();
-  for (const b of t.boss) { const r = rollBossGear(t.depth, b, rng, trail), n = (r.gear ? 1 : 0) + (r.artifact ? 1 : 0); if (b === "elite") g.elite += n; else g.fixed += n; if (r.artifact) g.relic++; }
+  if (order !== "敵が先") bosses();
   return g;
 };
 const before: Roll = (t, rng) => {

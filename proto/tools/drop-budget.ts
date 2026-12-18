@@ -22,7 +22,7 @@ const ARTIFACTS = new Set(artifactBaseNames());
 const worldAt = (seed: number) => { const w = newWorld(seed); w.difficulty = "normal"; return w; };
 const fresh = (): GearTrail => ({ floors: 0 }); // 救済の効かない入れ物＝1c の率そのものを測る
 type Tally = { depth: number; spawned: number; natives: number; boss: NonNullable<Monster["boss"]>[]; chests: number };
-const tallies: Tally[][] = []; // [世界][深度-1]。I16 が作った階を、D7 が深度1から続けて使う
+const fixedRng = (v: number): Rng => ({ next: () => v, pick: (a) => a[Math.floor(v * a.length)], int: (m) => Math.floor(v * m) }); // いつも同じ値を返す乱数
 const tallyOf = (f: ReturnType<typeof genFloor>): Tally => ({ depth: f.depth, spawned: f.spawned ?? 0, natives: f.monsters.filter((m) => m.native).length, boss: f.monsters.filter((m) => m.boss).map((m) => m.boss!), chests: f.chests.filter((c) => !c.relic).length });
 
 // ---------- I16：全滅・全開封で、返ってきた品を数える ----------
@@ -35,7 +35,6 @@ for (let depth = 1; depth <= 50; depth++) {
   for (let s = 1; s <= SEEDS; s++) {
     const f = genFloor(worldAt(s * 7919 + depth), depth), rng = makeRng(s * 104729 + depth);
     const chests = f.chests.filter((c) => !c.relic).length;
-    (tallies[s - 1] ??= [])[depth - 1] = tallyOf(f);
     for (let d = 0; d < DRAWS; d++) {
       for (const m of f.monsters) {
         if (!m.boss) { if (rollKillGear(f, m, rng, fresh())) n.kill++; continue; }
@@ -151,26 +150,33 @@ for (const depth of [3, 22, 47]) {
   const run = (floorsAt: number) => { const rng = makeRng(depth); return Array.from({ length: 3000 }, () => rollKillGear({ depth, spawned: 6 }, { native: true }, rng, { floors: floorsAt })?.name ?? "").join("|"); };
   ok(run(0) === run(6), `D8 深度${depth}: 続いた階数で通常敵の落ち方が変わった`);
 }
+// D3（固定の乱数）：秘宝の抽選は救済より先。深度44・続いた階 3・乱数 0.001 で秘宝が返り、数は 0 に戻る
+{ const t = { floors: 3 }, l = rollChest(44, fixedRng(0.001), t, { keepsake: () => "k", story: () => "s" }); ok(l.kind === "artifact" && t.floors === 0, `D3 深度44・続いた階 3・乱数 0.001: 秘宝が先に返らない、または数が戻らない（${l.kind}・${t.floors}）`); }
 // D7：深度1〜50を続けて潜っても、全滅・全開封の武具（主・関所を除く）がどの階も 0.8〜1.5。
-//   I16 と同じ世界・同じ回数で、1つの世界を深度1から50まで通す。「救済なし」は同じ手順で救済だけを止めた比較（--table で出す）。
+//   世界を seed ごとに1つ決め、その同じ世界を深度1から50まで通す（I16 の標本は階ごとに別の世界なので、ここでは使わない）。回数は I16 と同じ。
+//   箱が先＝宝箱を全部開けてから倒す。敵が先＝通常敵・中ボス・関所・主を全部倒してから開ける（主などの確定の品で数が 0 に戻ったあとの箱は、救済にならない）。
+//   「救済なし」は 1c の率そのもの（毎階 0 に戻す）での比較で、--table で出す。
+const sameWorld: Tally[][] = Array.from({ length: SEEDS }, (_, s) => { const w = worldAt((s + 1) * 7919); return Array.from({ length: 50 }, (_, i) => tallyOf(genFloor(w, i + 1))); });
 for (const order of ["箱が先", "敵が先", "救済なし"] as const) {
   const per = Array<number>(50).fill(0), rng = makeRng(order.length * 31 + 5); let runs = 0;
-  for (const run of tallies) for (let d = 0; d < DRAWS; d++) {
+  for (const run of sameWorld) for (let d = 0; d < DRAWS; d++) {
     runs++;
     const trail: GearTrail = { floors: 0 };
     run.forEach((x, i) => {
       trail.floors = order === "救済なし" ? 0 : trail.floors + 1;
       const kills = () => { for (let k = 0; k < x.natives; k++) if (rollKillGear(x, { native: true }, rng, trail)) per[i]++; };
       const chests = () => { for (let k = 0; k < x.chests; k++) if ("item" in rollChest(x.depth, rng, trail, { keepsake: () => (k % 2 ? "k" : null), story: () => null })) per[i]++; };
+      const bosses = () => { for (const b of x.boss) { const r = rollBossGear(x.depth, b, rng, trail); if (b === "elite") per[i] += (r.gear ? 1 : 0) + (r.artifact ? 1 : 0); } };
       if (order === "箱が先") chests();
       kills();
+      if (order === "敵が先") bosses();
       if (order !== "箱が先") chests();
-      for (const b of x.boss) { const r = rollBossGear(x.depth, b, rng, trail); if (b === "elite") per[i] += (r.gear ? 1 : 0) + (r.artifact ? 1 : 0); }
+      if (order !== "敵が先") bosses();
     });
   }
   const v = per.map((n, i) => ({ depth: i + 1, v: n / runs })), lo7 = v.reduce((a, b) => (b.v < a.v ? b : a)), hi7 = v.reduce((a, b) => (b.v > a.v ? b : a));
   if (order !== "救済なし") ok(lo7.v >= LO && hi7.v <= HI, `D7 続けて潜ったとき（${order}）: 最小 ${lo7.v.toFixed(2)}＝深度${lo7.depth}／最大 ${hi7.v.toFixed(2)}＝深度${hi7.depth} が ${LO}〜${HI} に入らない`);
-  if (process.argv.includes("--table")) console.log(`続けて潜る（${order}）: 平均 ${(v.reduce((a, b) => a + b.v, 0) / 50).toFixed(3)}／最小 ${lo7.v.toFixed(2)}＝深度${lo7.depth}／最大 ${hi7.v.toFixed(2)}＝深度${hi7.depth}／深度26〜29: ${v.slice(25, 29).map((x) => x.v.toFixed(2)).join("・")}`);
+  if (process.argv.includes("--table")) console.log(`続けて潜る（${order}）: 平均 ${(v.reduce((a, b) => a + b.v, 0) / 50).toFixed(3)}／最小 ${lo7.v.toFixed(2)}＝深度${lo7.depth}／最大 ${hi7.v.toFixed(2)}＝深度${hi7.depth}／最大の階とその前の2階: ${v.slice(Math.max(0, hi7.depth - 3), hi7.depth).map((x) => x.v.toFixed(2)).join("・")}`);
 }
 
 // 印（native）の全出現と、武具を直に抽選する箇所を、構文木から読んで表と照合する（コメントは読まない）。
