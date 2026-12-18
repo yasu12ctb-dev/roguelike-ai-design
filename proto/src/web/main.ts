@@ -21,7 +21,8 @@ import {
   DEPTH_SEAL_AT, ABYSS_DEPTH, RELIC_EXPOSURE_PER_TURN, RELIC_PURSUER_EVERY, RELIC_PURSUER_CAP,
 } from "../progression.ts";
 import { SPELLS, spellByKey, warpDamage } from "../spells.ts";
-import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, artifactBaseNames, itemPower, itemLabel, itemShort, itemValue, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
+import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, itemPower, itemLabel, itemShort, itemValue, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
+import { ARTIFACT_MIN_DEPTH, rollArtifact, rollBossGear, rollChest, rollKillGear } from "../loot.ts";
 import {
   renderDeathLine, renderRediscovery, renderRumor, renderArcBeat, matchSetPiece, fillStoryletText, fillDungeonText, fillActorText,
   requiemLine, leaveLine, inheritLine, REQUIEM_RELIEF,
@@ -105,8 +106,7 @@ function guildOfferOpts(source: "guild" | "tavern" = "guild"): OfferOpts {
 const KEEPSAKES = (keepsakesJson as { keepsakes: KeepsakeDef[] }).keepsakes;
 const KEEPSAKE_BY_ID = new Map(KEEPSAKES.map((k) => [k.id, k]));
 const BAND_OF = (depth: number) => depth <= 8 ? "shallow" : depth <= 24 ? "mid" : depth <= 37 ? "deep" : "abyss";
-const KEEPSAKE_CHANCE = 0.12; // 宝箱を開けた時に拾得品が出る確率（定義数と独立＝何個足しても頻度一定）
-/** 深度 band に合う未収集の拾得品を1点付与（無ければ null）。出現頻度は KEEPSAKE_CHANCE が司る。 */
+/** 深度 band に合う未収集の拾得品を1点付与（無ければ null）。出る頻度は loot.ts が決める。 */
 function grantKeepsake(depth: number): KeepsakeDef | null {
   const got = new Set((world.keepsakes ?? []).map((k) => k.id));
   const band = BAND_OF(depth);
@@ -981,6 +981,27 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     logs: Array.from(document.querySelectorAll("#log div")).map((d) => d.textContent ?? ""),
   }),
   killAreaBoss: (kind: "area" | "gate" = "area") => { const m = floor?.monsters.find((mm) => mm.boss === kind && mm.hp > 0); if (!m) return false; m.hp = 0; downOrKill(m); return true; },
+  // 武具の落ち方 E2E（4-16D）：乱数の出だしを決めて本物の宝箱の場面を開く／通常敵の報酬を n 体ぶん引き、落ちた武具の数を返す（荷物は戻す）。
+  openChestWith: (vals: number[], noStory = false) => {
+    if (!floor || busy) return false;
+    const inner = rng, all = db.byContext.get("chest") ?? [], ce = { id: "qa_chest", x: player.x, y: player.y, opened: false };
+    const next = () => vals.shift() ?? inner.next();
+    rng = { next, pick: <T>(arr: T[]) => arr[Math.floor(next() * arr.length)], int: (m: number) => Math.floor(next() * m) } as Rng;
+    if (noStory) db.byContext.set("chest", []);
+    floor.chests.push(ce);
+    void chestScene(ce).finally(() => { rng = inner; db.byContext.set("chest", all); });
+    return true;
+  },
+  pendingGear: () => pendingDrops.length,
+  killGearCount: (n: number, placed: boolean) => {
+    const ch = world.current, m = floor?.monsters.find((x) => x.native); if (!ch || !m) return null;
+    const bag = [...(ch.gearBag ?? [])], drops = [...pendingDrops], gold = ch.gold, used = [...(ch.inventory ?? [])].map((x) => ({ ...x }));
+    const { native: _mark, ...late } = m; // 後から湧いた敵＝印が無い
+    let got = 0;
+    for (let i = 0; i < n; i++) { ch.gearBag = []; pendingDrops = []; rollKillLoot(placed ? m : late); got += ch.gearBag.length + pendingDrops.length; }
+    ch.gearBag = bag; pendingDrops = drops; ch.gold = gold; ch.inventory = used;
+    return { got, spawned: floor!.spawned ?? 0 };
+  },
   getTraits: () => [...(world.current?.traits ?? [])],                       // ㉖：形質の実値不変
   equippedWeaponName: () => world.current?.equipment.weapon?.name ?? null,   // ㉖：装備武器の実値不変
   companionFeats: () => world.companion?.feats ?? 0,                          // ㉖：相棒 feat の実値不変
@@ -1886,7 +1907,7 @@ async function questBoard(board: "guild" | "noble" | "tavern" = "guild") {
     chronicle(world, "legend", `${ch.name}が${q.patron === "noble" ? "貴族街の大命" : "依頼"}「${q.title}」を果たした。`, [ch.id]);
     // 高難度大命の固有報酬（4-14G→2026-07-03）：秘宝を1点授与＝終盤の入手経路＋一度きりの称号。
     if (q.rewardRelic) {
-      const art = rollArtifact(Math.max(ARTIFACT_MIN_DEPTH, q.targetDepth ?? ABYSS_DEPTH));
+      const art = rollArtifact(Math.max(ARTIFACT_MIN_DEPTH, q.targetDepth ?? ABYSS_DEPTH), rng);
       if (art) {
         ch.gearBag ??= []; ch.gearBag.push(art); dedupeGearBag(ch);
         sfx("seal"); log(`統治者より秘宝「${itemLabel(art)}」を賜った（袋へ）。`, "cue");
@@ -7000,25 +7021,6 @@ function spawnReturnDoor(mon: Monster): void {
 }
 
 /** 撃破時の報酬：XP（敵の堅さ比例）。ボスは特別演出＋年代記に刻む（4-11F）。 */
-// ── 秘宝（artifact）の入手（2026-07-03・酒場の裏取引を廃止→深層レアドロップ＋統治者の大命の褒賞）──
-const ARTIFACT_MIN_DEPTH = 20;    // これ未満の深度では秘宝は出ない（中盤以降）
-const ARTIFACT_CHEST_BASE = 0.04; // 宝箱：深度20で4%、深いほど上昇
-const ARTIFACT_BOSS_BASE = 0.35;  // エリアボス：深度20で35%、深いほど上昇（ボスは秘宝の主源）
-/** 深度に応じた秘宝ドロップ率（上限つき・深いほど高い）。 */
-function artifactChance(depth: number, base: number, cap: number): number {
-  if (depth < ARTIFACT_MIN_DEPTH) return 0;
-  return Math.min(cap, base + (depth - ARTIFACT_MIN_DEPTH) * 0.004);
-}
-/** 秘宝を1点生成（鑑定済み）。武器/防具は深度で +N が少し伸びる（深いほど強い）。遺物は基効果のみ。 */
-function rollArtifact(depth: number): Item | null {
-  const names = artifactBaseNames();
-  if (!names.length) return null;
-  const base = names[Math.floor(rng.next() * names.length)];
-  const ench = 1 + Math.min(2, Math.floor((depth - ARTIFACT_MIN_DEPTH) / 14)); // depth20→+1・34→+2・48+→+3
-  const it = forgeItem(base, null, ench);
-  if (it) it.unidentified = false;
-  return it;
-}
 function rewardKill(mon: Monster, killLine?: string) {
   const ch = world.current!;
   ch.xp += killXpFor(mon.kind.hp, floor?.depth ?? ch.depth ?? 1); // 遺物「貪欲」（難易度別倍率）＋深度係留込み（v0.121.0）
@@ -7028,13 +7030,10 @@ function rewardKill(mon: Monster, killLine?: string) {
     log(`★ ${mon.kind.name}を打ち倒した！`, "warn");
     if (mon.boss === "area") bossCrossed(); // A3/A4（Phase A）：越えた一行＋曲を迷宮へ戻す（縁なしの主＝3択シートを通らない経路もここで拾う）
     chronicle(world, "legend", `${ch.name}が深度${floor!.depth}で${mon.kind.name}を打ち倒した。`, [ch.id]);
-    // ボスドロップ：エリアは確定、エリートは高確率（手番末の装備プロンプトへ）
-    if (mon.boss === "area" || rng.next() < 0.7) pendingDrops.push(rollItem(floor!.depth, rng, { boss: true }));
-    // 秘宝レアドロップ（2026-07-03）：エリアボスは深度20+で高確率に秘宝を追加で落とす（秘宝の主源）。
-    if (mon.boss === "area" && rng.next() < artifactChance(floor!.depth, ARTIFACT_BOSS_BASE, 0.6)) {
-      const art = rollArtifact(floor!.depth);
-      if (art) { pendingDrops.push(art); log("亡骸の奥で、秘宝が妖しく脈打っている。", "warn"); }
-    }
+    // 武具（loot.ts）：主と関所は確定、中ボスは高確率。主は深度20から秘宝も（手番末の装備プロンプトへ）
+    const { gear, artifact } = rollBossGear(floor!.depth, mon.boss, rng);
+    if (gear) pendingDrops.push(gear);
+    if (artifact) { pendingDrops.push(artifact); log("亡骸の奥で、秘宝が妖しく脈打っている。", "warn"); }
     // 奉献の試練・印①：エリアボス（成れの果て）を撃破（4-13A）
     if (mon.boss === "area" && awardSeal(world, "abyss_boss", [ch.id])) {
       sfx("seal"); log("◆ 「成れの果ての討伐」の印を得た。", "warn");
@@ -7056,7 +7055,7 @@ function rewardKill(mon: Monster, killLine?: string) {
 }
 
 /** 雑魚討伐のドロップ（4-10G 拡張・NetHack の death drop 流＝たまに・深度依存）。
- *  気前＝控えめ：金貨~15%／武具~1/8(+tier)／消耗品~6%。袋満杯なら武具は見送り（売って空ける）。 */
+ *  金貨~15%／消耗品~6%。武具は1階あたりの量で決まる（loot.ts）。 */
 function rollKillLoot(mon: Monster): void {
   const ch = world.current; if (!ch || !floor) return;
   const depth = floor.depth, tier = mon.kind.tier;
@@ -7067,9 +7066,9 @@ function rollKillLoot(mon: Monster): void {
     ch.gold += g; sfx("coin", 0.1);
     log(`亡骸から ${g} 金貨を拾った（所持 ${ch.gold}）。`, "dim");
   }
-  if (rng.next() < 0.125 + (tier - 1) * 0.03) { // 武具：既存 rollItem→荷物（消耗品と共有の容量制）
+  const it = rollKillGear(floor, mon, rng);
+  if (it) { // 武具：荷物へ（消耗品と共有の容量制）
     ch.gearBag ??= [];
-    const it = rollItem(depth, rng);
     if (packUsed(ch) < packCapacity(ch)) { // 空きがあれば低摩擦の自動収納（従来どおり）
       ch.gearBag.push(it); sfx("pickup", 0.1);
       log(`亡骸が ${itemLabel(it)} を遺していた（荷物 ${packUsed(ch)}/${packCapacity(ch)}）。`, "dim");
@@ -7827,39 +7826,33 @@ async function chestScene(ce: Chest) {
     // 開けた宝箱はマップから取り除く（空き箱を残さない）
     const i = floor!.chests.indexOf(ce);
     if (i >= 0) floor!.chests.splice(i, 1);
-    // 秘宝レアドロップ（2026-07-03）：深度20+の宝箱に低確率で秘宝（深いほど上昇）。当たれば通常抽選より優先。
-    if (depth >= ARTIFACT_MIN_DEPTH && rng.next() < artifactChance(depth, ARTIFACT_CHEST_BASE, 0.18)) {
-      const art = rollArtifact(depth);
-      if (art) { sfx("seal"); log("宝箱の底に、妖しく脈打つ秘宝が眠っていた。", "warn"); await equipPrompt(art); save(); busy = false; draw(); return; }
-    }
-    const roll = rng.next();
-    const kept = roll >= 0.15 && roll < 0.15 + KEEPSAKE_CHANCE ? grantKeepsake(depth) : null; // 拾得品（詩情系の収集物・band 適合）
-    if (roll < 0.15) { // 罠
+    const loot = rollChest(depth, rng, { keepsake: () => grantKeepsake(depth), story: () => { const s = rollChestOutcome(db, depth, rng, world, curLevel(), recentSet()); return s?.result ? { id: s.id, result: s.result } : null; } });
+    if (loot.kind === "artifact") { // 秘宝（深度20から・深いほど出やすい）
+      sfx("seal"); log("宝箱の底に、妖しく脈打つ秘宝が眠っていた。", "warn");
+      await equipPrompt(loot.item);
+    } else if (loot.kind === "trap") {
       const dmg = 0.12 + rng.next() * 0.12;
       addExp(dmg);
       log("蓋を開けた瞬間、淀んだ気が噴き上がった——罠だ。", "warn");
       log(`深みが、まともに染みた（深蝕 +${dmg.toFixed(2)}）。`, "dim");
-    } else if (kept) { // 拾得品＝書記の館で読み返せる収集物（出現頻度は KEEPSAKE_CHANCE が司る）
+    } else if (loot.kind === "keepsake") { // 拾得品＝書記の館で読み返せる収集物
+      const kept = loot.keepsake;
       sfx("pickup");
       await sheet({ text: `${kept.story}\n\n――懐に納めた。街へ持ち帰れば、書記イェンが好古の棚に加えてくれる。`, meta: `深度${depth} ── 拾得品「${kept.title}」`, options: ["懐に納める"] });
       log(`心に残る品を見つけた──「${kept.title}」。街の書記の館（記）で読み返せる。`);
-    } else if (roll < 0.58) { // 装備ドロップ（序盤の入手を底上げ・約28%→約31%＝初期0.55と0.62の中間・FB 2026-07-03 案B→中間調整。初期支給はそのまま）
-      const item = rollItem(depth, rng);
+    } else if (loot.kind === "gear") {
       log("宝箱から、何かを手にした。");
-      await equipPrompt(item);
-    } else { // 中身の物語（P2：既存の chest storylet を web でも出す＝金貨/消耗品/小さな所見）
-      const out = rollChestOutcome(db, depth, rng, world, curLevel(), recentSet());
-      if (out?.result) {
-        noteEvent(out.id);
-        log(fillDungeonText(depth, out.result.text));
-        const ov: string[] = [];
-        for (const line of applyDungeonEffects(world, ch, depth, out.result.effects, ov)) log(line, "dim");
-        await resolveOverflow(ch, ov);
-      } else { // フォールバック：所見が無ければ従来どおり装備
-        const item = rollItem(depth, rng);
-        log("宝箱から、何かを手にした。");
-        await equipPrompt(item);
-      }
+      await equipPrompt(loot.item);
+    } else if (loot.kind === "story") { // 中身の物語（金貨・消耗品・小さな所見）
+      const { id, result } = loot.story;
+      noteEvent(id);
+      log(fillDungeonText(depth, result.text));
+      const ov: string[] = [];
+      for (const line of applyDungeonEffects(world, ch, depth, result.effects, ov)) log(line, "dim");
+      await resolveOverflow(ch, ov);
+    } else { // 所見が引けなかったとき
+      ch.gold += loot.gold; sfx("coin", 0.12);
+      log(`宝箱の底に、${loot.gold} 金貨が残っていた（所持 ${ch.gold}）。`);
     }
   }
   save();
