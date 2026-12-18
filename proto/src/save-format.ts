@@ -125,6 +125,7 @@ export function unpackFloor(p: PackedFloor): Floor {
 export interface DiveSnapshot {
   depth: number; hp: number; inAbyss: boolean; player: Pos; floor: Floor; cache: [number, Floor][];
   pursuerCount: number; turnsSinceFloor: number; setPieceCooldown?: number; quietDescents?: number; wanderTurns?: number; wanderCount?: number;
+  dryFloors?: number; // 最後に武具が出てから初めて入った階の数（空振りの救済）。無い記録は 0 として読む
 }
 
 export function encodeDive(kind: "dive" | "portal", snap: DiveSnapshot): string {

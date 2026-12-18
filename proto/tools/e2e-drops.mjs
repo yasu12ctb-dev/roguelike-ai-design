@@ -1,6 +1,7 @@
 // 実ブラウザ E2E：武具の落ち方（段階1・1c／設計書 §10）。抽選の数そのものは tools/drop-budget.ts が見る。ここは画面側の受け渡しだけを見る。
 //   宝箱＝乱数の出だしを決めて本物の場面を開き、6通りの中身がそれぞれ正しく提示されること。
 //   討伐＝階の生成時に置かれた敵は落とし、後から湧いた敵は落とさないこと。関所は確定で1個。
+//   空振りの救済（1d／docs/stage-1d-dry-floors-design.md の D1・D2・D5・D6・D9）＝続いた階数が、実際の経路・保存・再開・扉で正しく動くこと。
 //   実行: cd proto && npm run build:web && PW_CHROMIUM="..." node tools/e2e-drops.mjs
 import { chromium } from "playwright";
 import { createServer } from "node:http";
@@ -74,15 +75,76 @@ const settle = async () => { for (let i = 0; i < 12 && (await sheet()).shown; i+
 const logs = () => page.evaluate(() => Array.from(document.querySelectorAll("#log > *")).map((d) => d.textContent ?? ""));
 const openChest = async (vals, noStory = false) => {
   await settle();
-  const before = new Set(await logs()), opened = await T("openChestWith", vals, noStory);
+  const before = await logs(), opened = await T("openChestWith", vals, noStory);
   await page.waitForTimeout(380); // シートは開いて0.3秒以内のクリックを受けない（誤操作防止）
   const ask = await sheet();
   await page.locator("#sheetButtons button").first().click(); // 開ける
   await page.waitForTimeout(260);
-  const after = await sheet(), tail = (await logs()).filter((l) => !before.has(l)).join(" / "); // この箱で増えた行だけ
+  const left = new Map(); for (const l of before) left.set(l, (left.get(l) ?? 0) + 1);
+  const after = await sheet(), tail = (await logs()).filter((l) => { const n = left.get(l) ?? 0; if (n) left.set(l, n - 1); return !n; }).join(" / "); // この箱で増えた行だけ（同じ文が前にあっても、増えた分は数える）
   await settle();
   return { opened: opened && /宝箱/.test(ask.meta), after, tail, idle: !(await sheet()).shown };
 };
+// ---------- 空振りの救済（1d） ----------
+const dry = () => T("dryCount");
+const go = async (d) => { await T("gotoDepth", d); await page.waitForTimeout(260); await settle(); return dry(); };
+/** 本当に閉じて開き直す（タイトルの「続きから」）。保存した記録だけから戻る。 */
+const reopen = async () => {
+  await page.goto(url, { waitUntil: "domcontentloaded" }); await page.waitForTimeout(500);
+  for (let i = 0; i < 40; i++) {
+    const st = await page.evaluate(() => ({ mode: (window).__hazTest?.state?.().mode, depth: (window).__hazTest?.state?.().depth, title: !!document.querySelector("#title")?.classList.contains("show"), btns: [...document.querySelectorAll("#titleMenu button")].map((b) => (b.textContent || "").trim()) }));
+    if (!st.title && st.mode === "dive" && st.depth > 0 && !(await sheet()).shown) return true;
+    const at = st.btns.findIndex((t) => /続きから/.test(t)), tap = at >= 0 ? at : st.btns.findIndex((t) => /触れて/.test(t)); // 音の解禁の一手が先に出ることがある
+    if (st.title && tap >= 0) await page.locator("#titleMenu button").nth(tap).click({ timeout: 2000 }).catch(() => {});
+    else if (!st.title && st.mode !== "dive") { console.log("  再開できず:", JSON.stringify(st)); return false; }
+    await page.waitForTimeout(150);
+  }
+  return false;
+};
+const seq = [await dry(), await go(2), await go(3), await go(2), await go(3)];
+ok("R1 初めて入った階でだけ増える（深度1→2→3→2→3 で 1・2・3・3・3）", seq.join("・") === "1・2・3・3・3", seq.join("・"));
+await T("gotoAbyss"); await page.waitForTimeout(260); await settle();
+ok("R2 奉献の階へ入っても増えない", (await dry()) === 3 && (await go(3)) === 3, `${await dry()}`);
+const rate = await T("killGearCount", 3000, true);
+ok("R3 率を測る口は、本体の数に触れない", rate.got > 0 && (await dry()) === 3, `武具 ${rate.got} 個・数 ${await dry()}`);
+await T("parkPortalNow"); const parked = await dry(), ahead = await go(4);
+const backDepth = await T("restorePortalNow"); await page.waitForTimeout(260); await settle();
+ok("R4 扉で戻ると、扉の記録の数に戻る", parked === 3 && ahead === 4 && backDepth === 3 && (await dry()) === 3, `置いたとき ${parked}・先へ進んで ${ahead}・戻って ${await dry()}`);
+await T("saveDiveNow");
+// 項目の無い記録（1c までに書かれた記録と同じ形）から再開すると、例外なく 0。そのあと、いまの記録から戻すと 3
+const bare = await page.evaluate(() => { const h = (window).__hazTest, s = h.loadDiveSnap(); if (!s || s.dryFloors !== 3) return null; delete s.dryFloors; const mode = h.resumeSnap(s), n = h.dryCount(); h.resumeSnap(h.loadDiveSnap()); return { mode, n, back: h.dryCount() }; });
+ok("R16 続いた階数の無い記録から再開すると 0（例外なし）。いまの記録から戻すと 3", bare && bare.mode === "dive" && bare.n === 0 && bare.back === 3, JSON.stringify(bare));
+ok("R5 閉じて開き直しても、数は同じ（3）", (await reopen()) && (await dry()) === 3, `${await dry()}`);
+const pity = await openChest([0.05]); // 通常なら罠になる乱数。救済が効いて武具になる。確認の窓は settle が「見送る」で閉じる
+ok("R6 2階続けて武具が無いと、次の箱から必ず武具が出る", /何かを手にした/.test(pity.tail) && /拾い物/.test(pity.after.meta) && !/罠だ/.test(pity.tail), pity.tail.slice(0, 40));
+ok("R7 品を見送っても、本体の数は 0 に戻る", (await dry()) === 0, `${await dry()}`);
+const away = await go(2), home = await go(3);
+ok("R8 再開した階を出て戻っても、数は巻き戻らず、増えない", away === 0 && home === 0, `${away}・${home}`);
+await T("saveDiveNow");
+ok("R9 閉じて開き直しても 0 のまま", (await reopen()) && (await dry()) === 0, `${await dry()}`);
+const plain = await openChest([0.05]);
+ok("R10 次の箱は、同じ乱数で罠になる（保証が続かない）", /罠だ/.test(plain.tail) && !plain.after.shown && (await dry()) === 0, plain.tail.slice(0, 40));
+// 討伐：数が 3 のとき、階に元からいた敵が武具を落とすと 0。落とさなければ 3 のまま
+const up = [await go(4), await go(6), await go(7)];
+const miss = await T("killNativeWith", [0.99, 0.99, 0.99]), afterMiss = await dry();
+const hit = await T("killNativeWith", [0.99, 0.0]), afterHit = await dry(); await settle();
+ok("R11 討伐: 武具が出なければ数はそのまま、出れば本体の数が 0", up.join("・") === "1・2・3" && miss && afterMiss === 3 && hit && afterHit === 0, `${up.join("・")} → ${afterMiss} → ${afterHit}`);
+// 扉の記録だけが無い（世界の印だけが残った）とき：階を作り直すので 1
+await go(8); await go(9); await T("parkPortalNow"); const before = await dry();
+await page.evaluate(() => localStorage.removeItem("sekitsui.portal.v1"));
+const rebuilt = await T("restorePortalNow"); await page.waitForTimeout(260); await settle();
+ok("R12 扉の盤面が無く、階を作り直したときは 1 から", before === 2 && rebuilt === 9 && (await dry()) === 1, `置いたとき ${before}・作り直して ${await dry()}`);
+// 主：討つと本体の数が 0
+const lordAt = [await go(10), await go(11), await go(10)];
+await T("killAreaBoss"); await page.waitForTimeout(200); await T("step"); await page.waitForTimeout(320);
+for (let i = 0; i < 6; i++) { const b = page.locator("#sheetButtons button", { hasText: /^討つ/ }); if (await b.count()) { await b.first().click().catch(() => {}); await page.waitForTimeout(380); break; } await page.waitForTimeout(150); }
+const afterLord = await dry(); await settle();
+ok("R13 主: 討つと本体の数が 0", lordAt.join("・") === "2・3・3" && afterLord === 0, `${lordAt.join("・")} → ${afterLord}`);
+// 新しい潜行は 0 から（深度1へ入って 1）
+await go(12); await go(13); await go(14); const deep = await dry();
+await T("forceDive"); await page.waitForTimeout(400); await settle();
+ok("R15 新しい潜行は 0 から数え直す（深度1へ入って 1）", deep === 3 && (await dry()) === 1, `前の潜行 ${deep} → ${await dry()}`);
+
 await T("gotoDepth", 44); await page.waitForTimeout(260); await settle();
 
 const art = await openChest([0.001, 0.5]);
@@ -104,8 +166,9 @@ const mine = await T("killGearCount", 6000, true), late = await T("killGearCount
 ok("K1 階に元からいた敵: 1階あたり0.5個の割合で落とす", Math.abs(mine.got - want) < want * 0.35, `${mine.got} 個（見込み ${want.toFixed(0)}）`);
 ok("K2 後から湧いた敵: 落とさない", late.got === 0, `${late.got} 個`);
 await T("gotoDepth", 5); await page.waitForTimeout(260); await settle();
-const gate = await T("killAreaBoss", "gate"); const waiting = await T("pendingGear");
+const atGate = await dry(), gate = await T("killAreaBoss", "gate"); const waiting = await T("pendingGear");
 ok("K3 関所を倒すと武具が1個（手番の終わりに提示する列へ入る）", gate === true && waiting === 1, `${waiting} 個`);
+ok("R14 関所: 倒すと本体の数が 0", atGate > 0 && (await dry()) === 0, `${atGate} → ${await dry()}`);
 
 ok("例外・console.error ゼロ", errors.length === 0, errors.slice(0, 3).join(" / "));
 await browser.close();

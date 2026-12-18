@@ -174,6 +174,9 @@ const norm = (s: DiveSnapshot) => clone(s);
 for (const [kind, raw] of [["dive", goodDive], ["portal", goodPortal]] as const) {
   const s = decodeDive(kind, raw);
   ok(!!s && isDeepStrictEqual(clone(s), norm(goodSnap)), `I5 ${kind}: 書いて読み戻すと違う`);
+  // 空振りの救済（1d・D5）：続いた階数が盤面と同じ記録で往復し、項目の無い記録もそのまま開く（読む側が 0 として扱う）
+  for (const n of [0, 3, 12]) ok(decodeDive(kind, encodeDive(kind, { ...goodSnap, dryFloors: n }))?.dryFloors === n, `D5 ${kind}: 続いた階数 ${n} が往復しない`);
+  ok(!!s && !("dryFloors" in s), `D5 ${kind}: 項目の無い記録に、続いた階数が勝手に付いた`);
   const other = kind === "dive" ? "portal" : "dive";
   const body = raw.slice(raw.indexOf("{"));
   const bad: [string, string][] = [

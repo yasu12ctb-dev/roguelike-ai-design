@@ -4,10 +4,12 @@
 //     直行＝下り階段まで最短の道で降りる（場所を知っている前提の下限）。箱は見えて8歩以内のものだけ。道を塞ぐか隣へ来た敵とだけ戦う
 //     普通＝下り階段が見つかるまで探索し、見えた箱は全部開け、起きて寄ってきた敵と戦う。関所と主は倒す
 //     丁寧＝階の全部を見て回り、見えた敵を全部倒す
+//   空振りの救済（1d）は、深度1から続けて降りたものとして数える（階へ入るたびに続いた階数が1増える）。
+//   階の中で箱と敵のどちらが先かで救済の効き方が変わるので、両端（箱を全部先に開ける／敵を全部先に倒す）を並べる。
 // 実行: node --experimental-strip-types tools/drop-play.ts [世界の数=20] [抽選の数=300]
 import { bfsPath, computeFov, genFloor, isBossDepth, isGateDepth, mapIdx, planMonsters, resolveMonsters, type Floor, type Pos } from "../src/dungeon.ts";
 import { loadContent } from "../src/content-node.ts";
-import { rollBossGear, rollChest, rollKillGear } from "../src/loot.ts";
+import { DRY_FLOORS_MAX, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../src/loot.ts";
 import { meleeDmg } from "../src/progression.ts";
 import { makeRng } from "../src/rng.ts";
 import { rollChestOutcome } from "../src/storylets.ts";
@@ -105,18 +107,22 @@ for (const style of STYLES) {
 }
 
 // ---------- 抽選（今の loot.ts と、公開中の v0.176.0 と同じ率。階と歩き方は同じものを使う） ----------
-type Got = { kill: number; chest: number; elite: number; fixed: number; relic: number }; // relic は宝箱と主の内数
+type Got = { kill: number; chest: number; elite: number; fixed: number; relic: number; pity: number }; // relic は宝箱と主の内数。pity は救済で武具に替わった箱（chest の内数）
 const total = (g: Got) => g.kill + g.chest + g.elite + g.fixed;
-type Roll = (t: Trip, rng: ReturnType<typeof makeRng>) => Got;
-const now: Roll = (t, rng) => {
-  const g: Got = { kill: 0, chest: 0, elite: 0, fixed: 0, relic: 0 };
-  for (let i = 0; i < t.tiers.length; i++) if (rollKillGear(t, { native: true }, rng)) g.kill++;
-  for (const b of t.boss) { const r = rollBossGear(t.depth, b, rng), n = (r.gear ? 1 : 0) + (r.artifact ? 1 : 0); if (b === "elite") g.elite += n; else g.fixed += n; if (r.artifact) g.relic++; }
-  for (let i = 0; i < t.chests; i++) { const l = rollChest(t.depth, rng, { keepsake: () => 1, story: () => 1 }); if ("item" in l) { g.chest++; if (l.kind === "artifact") g.relic++; } }
+type Roll = (t: Trip, rng: ReturnType<typeof makeRng>, trail: GearTrail) => Got;
+/** 今の loot.ts。order が null なら救済なし（1c の率そのもの）。 */
+const now = (order: "箱が先" | "敵が先" | null): Roll => (t, rng, kept) => {
+  const g: Got = { kill: 0, chest: 0, elite: 0, fixed: 0, relic: 0, pity: 0 }, trail = order ? kept : { floors: 0 };
+  const kills = () => { for (let i = 0; i < t.tiers.length; i++) if (rollKillGear(t, { native: true }, rng, trail)) g.kill++; };
+  const chests = () => { for (let i = 0; i < t.chests; i++) { if (!order) trail.floors = 0; const due = trail.floors > DRY_FLOORS_MAX, l = rollChest(t.depth, rng, trail, { keepsake: () => 1, story: () => 1 }); if ("item" in l) { g.chest++; if (l.kind === "artifact") g.relic++; else if (due) g.pity++; } } };
+  if (order === "箱が先") chests();
+  kills();
+  if (order !== "箱が先") chests();
+  for (const b of t.boss) { const r = rollBossGear(t.depth, b, rng, trail), n = (r.gear ? 1 : 0) + (r.artifact ? 1 : 0); if (b === "elite") g.elite += n; else g.fixed += n; if (r.artifact) g.relic++; }
   return g;
 };
 const before: Roll = (t, rng) => {
-  const g: Got = { kill: 0, chest: 0, elite: 0, fixed: 0, relic: 0 }, rel = t.depth < 20 ? 0 : Math.min(0.18, 0.04 + (t.depth - 20) * 0.004);
+  const g: Got = { kill: 0, chest: 0, elite: 0, fixed: 0, relic: 0, pity: 0 }, rel = t.depth < 20 ? 0 : Math.min(0.18, 0.04 + (t.depth - 20) * 0.004);
   for (const tier of t.tiers) if (rng.next() < 0.125 + (tier - 1) * 0.03) g.kill++;
   for (const b of t.boss) if (b === "elite") { if (rng.next() < 0.7) g.elite++; } else { g.fixed++; if (b === "area" && t.depth >= 20 && rng.next() < 0.35 + (t.depth - 20) * 0.004) { g.fixed++; g.relic++; } }
   for (let i = 0; i < t.chests; i++) if (rng.next() < rel) { g.chest++; g.relic++; } else { const r = rng.next(); if (r >= 0.27 && r < 0.58) g.chest++; }
@@ -133,11 +139,11 @@ for (const style of STYLES) {
   console.log(`\n■ ${style}：倒した通常敵 ${pct(ratio((t) => t.tiers.length, (t) => t.spawned))}・開けた箱 ${pct(ratio((t) => t.chests, (t) => t.chestsAll))}・1階 ${Math.round(ratio((t) => t.steps, () => 1))} 手（歩ききれなかった階 ${flat.filter((t) => t.stuck).length}/${flat.length}）`);
   const bossy = flat.filter((t) => isBossDepth(t.depth) || isGateDepth(t.depth));
   console.log(`  関所・主を倒した階 ${pct(bossy.filter((t) => t.boss.some((b) => b !== "elite")).length / bossy.length)}`);
-  for (const [name, roll] of [["1c", now], ["前の率", before]] as [string, Roll][]) {
-    const rng = makeRng(20261217), sum = BANDS.map(() => ({ n: 0, kill: 0, chest: 0, elite: 0, fixed: 0, relic: 0, empty: 0 })), streakAll: number[] = [], streakBand: number[][] = BANDS.map(() => []), tail = [0, 0, 0, 0, 0, 0, 0], firstGear: number[] = [];
+  for (const [name, roll] of [["救済あり・箱が先", now("箱が先")], ["救済あり・敵が先", now("敵が先")], ["救済なし（1c）", now(null)], ["前の率", before]] as [string, Roll][]) {
+    const rng = makeRng(20261217), sum = BANDS.map(() => ({ n: 0, kill: 0, chest: 0, elite: 0, fixed: 0, relic: 0, pity: 0, empty: 0 })), streakAll: number[] = [], streakBand: number[][] = BANDS.map(() => []), tail = [0, 0, 0, 0, 0, 0, 0], firstGear: number[] = [];
     for (const run of all) for (let d = 0; d < DRAWS; d++) {
-      const got = run.map((t) => roll(t, rng)), empty = got.map((g) => total(g) === 0);
-      got.forEach((g, i) => { const b = sum[Math.floor(i / 10)]; b.n++; b.kill += g.kill; b.chest += g.chest; b.elite += g.elite; b.fixed += g.fixed; b.relic += g.relic; if (empty[i]) b.empty++; });
+      const trail: GearTrail = { floors: 0 }, got = run.map((t) => (trail.floors++, roll(t, rng, trail))), empty = got.map((g) => total(g) === 0);
+      got.forEach((g, i) => { const b = sum[Math.floor(i / 10)]; b.n++; b.kill += g.kill; b.chest += g.chest; b.elite += g.elite; b.fixed += g.fixed; b.relic += g.relic; b.pity += g.pity; if (empty[i]) b.empty++; });
       streakAll.push(longest(empty));
       BANDS.forEach(([a, z], i) => { const l = longest(empty.slice(a - 1, z)); streakBand[i].push(l); for (let k = 1; k <= 6; k++) if (l >= k) tail[k]++; });
       firstGear.push(empty.findIndex((e) => !e) + 1);
@@ -147,7 +153,7 @@ for (const style of STYLES) {
     BANDS.forEach(([a, z], i) => { const b = sum[i], s = streakBand[i].sort((x, y) => x - y); console.log(`    深度${String(a).padStart(2)}〜${z}   ${((b.kill + b.chest + b.elite + b.fixed) / b.n).toFixed(2)}（${[b.kill, b.chest, b.elite, b.fixed].map((v) => (v / b.n).toFixed(2)).join("＋")}）うち秘宝 ${(b.relic / b.n).toFixed(2)}  ${pct(b.empty / b.n)}  ${(s.reduce((x, y) => x + y, 0) / s.length).toFixed(1)}階・${at(s, 0.9)}階`); });
     const n = all.length * DRAWS * BANDS.length;
     console.log(`    10階の中で空振りが続く割合: 2階以上 ${pct(tail[2] / n)}・3階以上 ${pct(tail[3] / n)}・4階以上 ${pct(tail[4] / n)}・5階以上 ${pct(tail[5] / n)}／深度1〜50の最長: 平均 ${(streakAll.reduce((x, y) => x + y, 0) / streakAll.length).toFixed(1)}階・9割が ${at(streakAll, 0.9)}階以内・最大 ${streakAll.at(-1)}階`);
-    console.log(`    最初の武具: 半数が深度${at(firstGear, 0.5)}まで・9割が深度${at(firstGear, 0.9)}まで`);
+    console.log(`    最初の武具: 半数が深度${at(firstGear, 0.5)}まで・9割が深度${at(firstGear, 0.9)}まで／救済で武具に替わった箱: 10階あたり ${(sum.reduce((x, b) => x + b.pity, 0) / sum.reduce((x, b) => x + b.n, 0) * 10).toFixed(2)} 個`);
   }
 }
 
@@ -156,6 +162,6 @@ console.log("\n■ 宝箱1つの中身（拾得品は付与できたとき）");
 const db = loadContent();
 for (const depth of [5, 15, 25, 35, 45, 50]) {
   const w = newWorld(depth), rng = makeRng(depth), n: Record<string, number> = {}, N = 3000;
-  for (let i = 0; i < N; i++) { const k = rollChest(depth, rng, { keepsake: () => 1, story: () => rollChestOutcome(db, depth, rng, w, depth) }).kind; n[k] = (n[k] ?? 0) + 1; }
+  for (let i = 0; i < N; i++) { const k = rollChest(depth, rng, { floors: 0 }, { keepsake: () => 1, story: () => rollChestOutcome(db, depth, rng, w, depth) }).kind; n[k] = (n[k] ?? 0) + 1; }
   console.log(`  深度${String(depth).padStart(2)}: ` + [["gear", "武具"], ["artifact", "秘宝"], ["keepsake", "拾得品"], ["story", "所見（金貨・薬・ひとこと）"], ["gold", "代わりの金貨"], ["trap", "罠"]].map(([k, l]) => `${l} ${((n[k] ?? 0) / N * 100).toFixed(1)}%`).join("・"));
 }

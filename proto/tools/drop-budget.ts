@@ -1,4 +1,5 @@
-// 武具の落ちる量の検査（段階1・1c）。設計書 docs/stage-1-foundation-design.md §1 の I16・I17 と §10 の表に対応する。npm run check に入る。
+// 武具の落ちる量の検査（段階1・1c と 1d）。設計書 docs/stage-1-foundation-design.md §1 の I16・I17 と §10 の表、
+//   docs/stage-1d-dry-floors-design.md §1 の D1〜D9（空振りの救済）に対応する。npm run check に入る。
 //   「壊すと落ちること」の確認は tools/drop-mutation.ts、通常攻略での入手数と空振りの連続は tools/drop-play.ts（どちらも CI 外・手動）。
 // 実行: node --experimental-strip-types tools/drop-budget.ts（--table で深度ごとの表を出す）
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -7,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { MONSTER_KINDS, genFloor, isBossDepth, isGateDepth, planMonsters, spawnPursuer, spawnWanderer, type Monster } from "../src/dungeon.ts";
 import { artifactBaseNames } from "../src/items.ts";
-import { chestRelicBudget, rollBossGear, rollChest, rollKillGear } from "../src/loot.ts";
+import { CHEST_GEAR_BUDGET, DRY_FLOORS_MAX, chestRelicBudget, expectedChests, rollArtifact, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../src/loot.ts";
+import { rollItem } from "../src/items.ts";
 import { makeRng, type Rng } from "../src/rng.ts";
 import { packFloor, unpackFloor } from "../src/save-format.ts";
 import { newWorld } from "../src/world.ts";
@@ -18,6 +20,10 @@ const ok = (c: boolean, m: string) => { checks++; if (!c) { fails++; if (fails <
 const near = (v: number, want: number, tol: number) => Math.abs(v - want) <= tol;
 const ARTIFACTS = new Set(artifactBaseNames());
 const worldAt = (seed: number) => { const w = newWorld(seed); w.difficulty = "normal"; return w; };
+const fresh = (): GearTrail => ({ floors: 0 }); // 救済の効かない入れ物＝1c の率そのものを測る
+type Tally = { depth: number; spawned: number; natives: number; boss: NonNullable<Monster["boss"]>[]; chests: number };
+const tallies: Tally[][] = []; // [世界][深度-1]。I16 が作った階を、D7 が深度1から続けて使う
+const tallyOf = (f: ReturnType<typeof genFloor>): Tally => ({ depth: f.depth, spawned: f.spawned ?? 0, natives: f.monsters.filter((m) => m.native).length, boss: f.monsters.filter((m) => m.boss).map((m) => m.boss!), chests: f.chests.filter((c) => !c.relic).length });
 
 // ---------- I16：全滅・全開封で、返ってきた品を数える ----------
 // 拾得品は付与できたとき・できないときを半々、所見はいつも引けない形にする＝武具へ回る抜け道があれば数に出る。
@@ -29,16 +35,17 @@ for (let depth = 1; depth <= 50; depth++) {
   for (let s = 1; s <= SEEDS; s++) {
     const f = genFloor(worldAt(s * 7919 + depth), depth), rng = makeRng(s * 104729 + depth);
     const chests = f.chests.filter((c) => !c.relic).length;
+    (tallies[s - 1] ??= [])[depth - 1] = tallyOf(f);
     for (let d = 0; d < DRAWS; d++) {
       for (const m of f.monsters) {
-        if (!m.boss) { if (rollKillGear(f, m, rng)) n.kill++; continue; }
-        const { gear, artifact } = rollBossGear(depth, m.boss, rng);
+        if (!m.boss) { if (rollKillGear(f, m, rng, fresh())) n.kill++; continue; }
+        const { gear, artifact } = rollBossGear(depth, m.boss, rng, fresh());
         if (m.boss === "elite") { n.elite += (gear ? 1 : 0) + (artifact ? 1 : 0); continue; }
         if (gear) n.fixed++;
         if (artifact) n.fixedRelic++;
       }
       for (let c = 0; c < chests; c++) {
-        const loot = rollChest(depth, rng, { keepsake: () => (d % 2 ? "k" : null), story: () => null });
+        const loot = rollChest(depth, rng, fresh(), { keepsake: () => (d % 2 ? "k" : null), story: () => null });
         if (!("item" in loot)) continue;
         ok((loot.kind === "artifact") === ARTIFACTS.has(loot.item.baseName ?? loot.item.name), `I16 深度${depth}: 宝箱の品の種類が合わない（${loot.kind}・${loot.item.name}）`);
         if (loot.kind === "artifact") n.chestRelic++; else n.chestGear++;
@@ -65,10 +72,10 @@ for (const [from, to, want] of [[20, 29, 0.10], [30, 39, 0.15], [40, 49, 0.20], 
 const count = (n: number, f: () => unknown) => { let c = 0; for (let i = 0; i < n; i++) if (f()) c++; return c; };
 {
   const rng = makeRng(17), few = { depth: 10, spawned: 1 };
-  ok(count(4000, () => rollKillGear(few, {}, rng)) === 0, "I17 印の無い個体が武具を落とした");
-  for (const boss of ["area", "gate", "elite"] as const) ok(count(4000, () => rollKillGear(few, { native: true, boss }, rng)) === 0, `I17 ${boss} が通常敵の抽選を受けた`);
-  ok(count(4000, () => rollKillGear({ depth: 10, spawned: 0 }, { native: true }, rng)) === 0 && count(4000, () => rollKillGear({ depth: 10 }, { native: true }, rng)) === 0, "I17 生成時の数が無い階で武具が落ちた");
-  const cap = count(20000, () => rollKillGear(few, { native: true }, rng)) / 20000;
+  ok(count(4000, () => rollKillGear(few, {}, rng, fresh())) === 0, "I17 印の無い個体が武具を落とした");
+  for (const boss of ["area", "gate", "elite"] as const) ok(count(4000, () => rollKillGear(few, { native: true, boss }, rng, fresh())) === 0, `I17 ${boss} が通常敵の抽選を受けた`);
+  ok(count(4000, () => rollKillGear({ depth: 10, spawned: 0 }, { native: true }, rng, fresh())) === 0 && count(4000, () => rollKillGear({ depth: 10 }, { native: true }, rng, fresh())) === 0, "I17 生成時の数が無い階で武具が落ちた");
+  const cap = count(20000, () => rollKillGear(few, { native: true }, rng, fresh())) / 20000;
   ok(near(cap, 0.25, 0.015), `I17 敵が1体の階の上限が ${cap.toFixed(3)}（0.25 のはず）`);
 }
 // 後から湧いた個体を実際に足し、印が付かないこと（追手・徘徊・増殖の子・主の眷属）
@@ -78,7 +85,7 @@ function grow(kind: string, depth: number, seed: number, act: (f: ReturnType<typ
   act(f, rng);
   const fresh = f.monsters.filter((m) => !before.has(m.id));
   added.set(kind, (added.get(kind) ?? 0) + fresh.length);
-  ok(fresh.every((m) => !m.native) && fresh.every((m) => count(200, () => rollKillGear({ depth, spawned: 1 }, m, rng)) === 0), `I17 ${kind}（深度${depth}）: 後から湧いた個体が武具を落とす`);
+  ok(fresh.every((m) => !m.native) && fresh.every((m) => count(200, () => rollKillGear({ depth, spawned: 1 }, m, rng, { floors: 9 })) === 0), `I17 ${kind}（深度${depth}）: 後から湧いた個体が武具を落とす`);
   ok(f.spawned === spawned, `I17 ${kind}（深度${depth}）: 生成時の数が変わった`);
 }
 for (let s = 1; s <= 12; s++) {
@@ -95,9 +102,77 @@ for (const [kind, n] of added) ok(n > 0, `I17 ${kind}: 1体も湧かず、確か
 // 詰めて解いても、落ち方が変わらない
 for (const depth of [3, 14, 30, 50]) {
   const f = genFloor(worldAt(depth), depth), g = unpackFloor(JSON.parse(JSON.stringify(packFloor(f))));
-  const drops = (x: typeof f) => { const rng = makeRng(9); return JSON.stringify(Array.from({ length: 40 }, () => x.monsters.map((m) => rollKillGear(x, m, rng)?.name ?? "")).flat()); };
+  const drops = (x: typeof f) => { const rng = makeRng(9); return JSON.stringify(Array.from({ length: 40 }, () => x.monsters.map((m) => rollKillGear(x, m, rng, fresh())?.name ?? "")).flat()); };
   ok(drops(f) === drops(g), `I17 深度${depth}: 保存して開き直すと落ち方が変わる`);
 }
+// ---------- 空振りの救済（1d）：D1〜D8 ----------
+const BOSSES = ["area", "gate", "elite"] as const;
+/** 1c の宝箱の式の写し（救済なし）。floors が小さいとき、本物がこれと同じ中身を返すことを見る。 */
+function chest1c(depth: number, rng: Rng, draw: { keepsake: () => unknown; story: () => unknown }): string {
+  const chests = expectedChests(depth), relic = chestRelicBudget(depth) / chests;
+  if (relic > 0 && rng.next() < relic) { const it = rollArtifact(depth, rng); if (it) return `artifact ${it.name}`; }
+  const roll = rng.next();
+  if (roll < 0.15) return "trap";
+  if (roll < 0.27) { if (draw.keepsake()) return "keepsake"; }
+  else if (roll < 0.27 + CHEST_GEAR_BUDGET / chests) return `gear ${rollItem(depth, rng).name}`;
+  return draw.story() ? "story" : `gold ${5 + Math.round(depth * 0.35) + rng.int(4)}`;
+}
+const chestKey = (l: ReturnType<typeof rollChest<string, string>>) => l.kind === "artifact" || l.kind === "gear" ? `${l.kind} ${l.item.name}` : l.kind === "gold" ? `gold ${l.gold}` : l.kind;
+for (const depth of [1, 15, 20, 35, 50]) for (let start = 0; start <= 6; start++) {
+  const rng = makeRng(depth * 100 + start), N = 2000, floorOf = { depth, spawned: 2 };
+  // D1：品が返ったときだけ 0 に戻り、返らなければ変わらない（討伐・中ボス・関所・主・宝箱）
+  let bad = 0, any = 0;
+  for (let i = 0; i < N; i++) { const t = { floors: start }, it = rollKillGear(floorOf, { native: true }, rng, t); if (it) any++; if (t.floors !== (it ? 0 : start)) bad++; }
+  ok(bad === 0 && any > 0, `D1 討伐（深度${depth}・続いた階 ${start}）: 品が出たのに数が戻らない、または出ていないのに変わった（${bad} 回）`);
+  { const t = { floors: start }; ok(count(N, () => rollKillGear(floorOf, {}, rng, t)) === 0 && t.floors === start, `D8 印の無い個体（深度${depth}・続いた階 ${start}）: 武具を落とした、または数が変わった`); }
+  for (const boss of BOSSES) {
+    bad = 0;
+    for (let i = 0; i < N; i++) { const t = { floors: start }, r = rollBossGear(depth, boss, rng, t); if (t.floors !== (r.gear || r.artifact ? 0 : start)) bad++; }
+    ok(bad === 0, `D1 ${boss}（深度${depth}・続いた階 ${start}）: 品と数の戻り方が合わない（${bad} 回）`);
+  }
+  // D3・D4：3 以上なら必ず武具か秘宝で、拾得品と所見を引かない。2 以下なら 1c と同じ中身
+  let drawn = 0, items = 0, diff = 0; bad = 0;
+  const ref = makeRng(depth * 100 + start + 7), live = makeRng(depth * 100 + start + 7);
+  for (let i = 0; i < N; i++) {
+    const t = { floors: start }, draw = { keepsake: () => (drawn++, i % 2 ? "k" : null), story: () => (drawn++, i % 3 ? "s" : null) };
+    const l = rollChest(depth, live, t, draw), isItem = "item" in l;
+    if (isItem) items++;
+    if (t.floors !== (isItem ? 0 : start)) bad++;
+    if (start <= DRY_FLOORS_MAX && chestKey(l) !== chest1c(depth, ref, { keepsake: () => (i % 2 ? "k" : null), story: () => (i % 3 ? "s" : null) })) diff++;
+  }
+  ok(bad === 0, `D1 宝箱（深度${depth}・続いた階 ${start}）: 品と数の戻り方が合わない（${bad} 回）`);
+  if (start > DRY_FLOORS_MAX) {
+    ok(items === N, `D3 深度${depth}・続いた階 ${start}: 宝箱 ${N} 個のうち武具・秘宝は ${items} 個（必ず出るはず）`);
+    ok(drawn === 0, `D4 深度${depth}・続いた階 ${start}: 救済の箱で拾得品か所見を ${drawn} 回引いた`);
+  } else ok(diff === 0, `D3 深度${depth}・続いた階 ${start}: 救済が効かないはずの箱が、1c の式と ${diff} 回ちがう`);
+}
+// D8：通常敵の率は、続いた階数によらない（同じ乱数の列で同じ結果）
+for (const depth of [3, 22, 47]) {
+  const run = (floorsAt: number) => { const rng = makeRng(depth); return Array.from({ length: 3000 }, () => rollKillGear({ depth, spawned: 6 }, { native: true }, rng, { floors: floorsAt })?.name ?? "").join("|"); };
+  ok(run(0) === run(6), `D8 深度${depth}: 続いた階数で通常敵の落ち方が変わった`);
+}
+// D7：深度1〜50を続けて潜っても、全滅・全開封の武具（主・関所を除く）がどの階も 0.8〜1.5。
+//   I16 と同じ世界・同じ回数で、1つの世界を深度1から50まで通す。「救済なし」は同じ手順で救済だけを止めた比較（--table で出す）。
+for (const order of ["箱が先", "敵が先", "救済なし"] as const) {
+  const per = Array<number>(50).fill(0), rng = makeRng(order.length * 31 + 5); let runs = 0;
+  for (const run of tallies) for (let d = 0; d < DRAWS; d++) {
+    runs++;
+    const trail: GearTrail = { floors: 0 };
+    run.forEach((x, i) => {
+      trail.floors = order === "救済なし" ? 0 : trail.floors + 1;
+      const kills = () => { for (let k = 0; k < x.natives; k++) if (rollKillGear(x, { native: true }, rng, trail)) per[i]++; };
+      const chests = () => { for (let k = 0; k < x.chests; k++) if ("item" in rollChest(x.depth, rng, trail, { keepsake: () => (k % 2 ? "k" : null), story: () => null })) per[i]++; };
+      if (order === "箱が先") chests();
+      kills();
+      if (order !== "箱が先") chests();
+      for (const b of x.boss) { const r = rollBossGear(x.depth, b, rng, trail); if (b === "elite") per[i] += (r.gear ? 1 : 0) + (r.artifact ? 1 : 0); }
+    });
+  }
+  const v = per.map((n, i) => ({ depth: i + 1, v: n / runs })), lo7 = v.reduce((a, b) => (b.v < a.v ? b : a)), hi7 = v.reduce((a, b) => (b.v > a.v ? b : a));
+  if (order !== "救済なし") ok(lo7.v >= LO && hi7.v <= HI, `D7 続けて潜ったとき（${order}）: 最小 ${lo7.v.toFixed(2)}＝深度${lo7.depth}／最大 ${hi7.v.toFixed(2)}＝深度${hi7.depth} が ${LO}〜${HI} に入らない`);
+  if (process.argv.includes("--table")) console.log(`続けて潜る（${order}）: 平均 ${(v.reduce((a, b) => a + b.v, 0) / 50).toFixed(3)}／最小 ${lo7.v.toFixed(2)}＝深度${lo7.depth}／最大 ${hi7.v.toFixed(2)}＝深度${hi7.depth}／深度26〜29: ${v.slice(25, 29).map((x) => x.v.toFixed(2)).join("・")}`);
+}
+
 // 印（native）の全出現と、武具を直に抽選する箇所を、構文木から読んで表と照合する（コメントは読まない）。
 //   印は「書いている箇所を探す」のでなく、名前の出現をぜんぶ拾って 型・読む・書く・文字列・その他 に分ける。
 //   読むと言い切れる形（値を取り出すだけ）と型の宣言のほかは、書き方によらず「書く」か「文字列」「その他」に落ちて表と合わなくなる。
@@ -113,8 +188,8 @@ function writes(n: ts.Node): boolean { // その式が、代入や増減の書�
   }
   return false;
 }
-function markKind(n: ts.Node): string | null { // native という名前の出現なら、その種類
-  const named = (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && n.text === "native";
+function nameKind(n: ts.Node, name: string): string | null { // その名前の出現なら、その種類
+  const named = (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && n.text === name;
   if (!named) return null;
   let p = n.parent;
   if (ts.isComputedPropertyName(p)) p = p.parent; // { ["native"]: … }
@@ -126,13 +201,33 @@ function markKind(n: ts.Node): string | null { // native という名前の出�
 }
 const files = (d: string): string[] => readdirSync(d).flatMap((n) => { const p = join(d, n); return statSync(p).isDirectory() ? files(p) : /\.ts$/.test(n) ? [p] : []; });
 const marks: Record<string, number> = {}, rolls: Record<string, number> = {};
+// 空振りの救済（1d）：数の入れ物と、保存する項目と、階の記憶の作り直しも、出現をぜんぶ拾って表と照合する
+const floorsAt: Record<string, number> = {}, dryAt: Record<string, number> = {}, trails: Record<string, number> = {}, passes: Record<string, number> = {}, caches: Record<string, number> = {};
+const TRAIL_ARG: Record<string, number> = { rollKillGear: 3, rollBossGear: 3, rollChest: 2, rollKillLoot: 1 }; // 入れ物を受け取る引数の位置
+let stepIn = "";
 for (const path of files(join(ROOT, "src"))) {
   const name = relative(ROOT, path).split("\\").join("/"), sf = ts.createSourceFile(path, readFileSync(path, "utf-8"), ts.ScriptTarget.Latest, true);
   const owner = (n: ts.Node): string => { for (let p = n.parent; p; p = p.parent) if (ts.isFunctionDeclaration(p) && p.name) return p.name.text; return "（関数の外）"; };
   const add = (t: Record<string, number>, n: ts.Node, what = "") => { const k = `${name} ${owner(n)}${what}`; t[k] = (t[k] ?? 0) + 1; };
   const visit = (n: ts.Node): void => {
-    const mk = markKind(n);
-    if (mk) add(marks, n, ` ${mk}`);
+    for (const [nm, table] of [["native", marks], ["floors", floorsAt], ["dryFloors", dryAt]] as const) { const k = nameKind(n, nm); if (k) add(table, n, ` ${k}`); }
+    if (ts.isIdentifier(n) && n.text === "gearTrail") { // 本体の入れ物：許す形は 宣言・抽選への引数・floors の読み書き だけ
+      const p = n.parent;
+      const k = ts.isVariableDeclaration(p) && p.name === n ? "宣言"
+        : ts.isCallExpression(p) && p.arguments.includes(n) ? `引数 ${p.expression.getText(sf)}`
+        : ts.isPropertyAccessExpression(p) && p.expression === n && p.name.text === "floors" ? (writes(p) ? "floors を書く" : "floors を読む") : "その他";
+      add(trails, n, ` ${k}`);
+      if (k === "floors を書く" && owner(n) === "enterFloor") { // 増やすのは、初めて入った通常の階の分岐の中だけ
+        let q: ts.Node = n; while (q.parent && !ts.isIfStatement(q.parent)) q = q.parent;
+        stepIn = q.parent && ts.isIfStatement(q.parent) && q.parent.thenStatement === q ? q.parent.expression.getText(sf) : "（分岐の外）";
+      }
+    }
+    if (ts.isIdentifier(n) && n.text === "floorCache" && writes(n)) add(caches, n);
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text in TRAIL_ARG) {
+      const a = n.arguments[TRAIL_ARG[n.expression.text]];
+      const form = !a ? "なし" : ts.isIdentifier(a) ? a.text : ts.isObjectLiteralExpression(a) && a.properties.every((x) => ts.isPropertyAssignment(x) && ts.isNumericLiteral(x.initializer)) ? "その場で作った入れ物" : "その他";
+      add(passes, n, ` ${n.expression.text} ← ${form}`);
+    }
     if (ts.isCallExpression(n) && /^(rollItem|rollArtifact)$/.test(n.expression.getText(sf))) add(rolls, n, ` ${n.expression.getText(sf)}`);
     ts.forEachChild(n, visit);
   };
@@ -144,17 +239,45 @@ const MARKS = {
   "src/dungeon.ts genFloor 書く": 4,     // 通常の配置・群れの増量・取り巻き（2か所）
   "src/dungeon.ts genFloor 読む": 1,     // spawned を数える
   "src/loot.ts rollKillGear 型": 1, "src/loot.ts rollKillGear 読む": 1,
-  "src/web/main.ts （関数の外） 読む": 2, // E2E の口 killGearCount（印のある個体を探す・印を外した写しを作る）
+  "src/web/main.ts （関数の外） 読む": 3, // E2E の口 killGearCount（印のある個体を探す・印を外した写しを作る）と killNativeWith（印のある個体を探す）
 };
 ok(same(marks, MARKS), `I17 native の出現が表と違う: ${JSON.stringify(marks)}`);
 const ROLLS = {
-  "src/loot.ts rollKillGear rollItem": 1, "src/loot.ts rollBossGear rollItem": 1, "src/loot.ts rollBossGear rollArtifact": 1, "src/loot.ts rollChest rollArtifact": 1, "src/loot.ts rollChest rollItem": 1,
+  "src/loot.ts rollKillGear rollItem": 1, "src/loot.ts rollBossGear rollItem": 1, "src/loot.ts rollBossGear rollArtifact": 1, "src/loot.ts rollChest rollArtifact": 1, "src/loot.ts rollChest rollItem": 2, // 宝箱の武具と、空振りの救済
   "src/web/main.ts questBoard rollArtifact": 1, // 大命の褒賞
   "src/web/main.ts oddmentsBuy rollItem": 3,    // 奇物堂の品
   "src/web/main.ts raidKill rollItem": 1,     // 街の防衛戦
   "src/golden.ts gItems rollItem": 1, "src/item-check.ts （関数の外） rollItem": 1, // 検査
 };
 ok(same(rolls, ROLLS), `I16 武具を抽選する箇所が表と違う: ${JSON.stringify(rolls)}`);
+// D1・D9：本体の入れ物は、本物の経路の抽選へそのまま渡す。floors に書くのは resetFloorMemory と enterFloor だけ
+const TRAILS = {
+  "src/web/main.ts （関数の外） 宣言": 1,
+  "src/web/main.ts chestScene 引数 rollChest": 1, "src/web/main.ts rewardKill 引数 rollBossGear": 1, "src/web/main.ts rewardKill 引数 rollKillLoot": 1,
+  "src/web/main.ts resetFloorMemory floors を書く": 1, "src/web/main.ts enterFloor floors を書く": 1,
+  "src/web/main.ts saveDive floors を読む": 1, "src/web/main.ts parkPortal floors を読む": 1,
+  "src/web/main.ts （関数の外） floors を読む": 1, // E2E の口 dryCount
+};
+ok(same(trails, TRAILS), `D9 入れ物 gearTrail の出現が表と違う: ${JSON.stringify(trails)}`);
+const PASSES = {
+  "src/web/main.ts chestScene rollChest ← gearTrail": 1, "src/web/main.ts rewardKill rollBossGear ← gearTrail": 1, "src/web/main.ts rewardKill rollKillLoot ← gearTrail": 1,
+  "src/web/main.ts rollKillLoot rollKillGear ← trail": 1,                 // 受け取った入れ物をそのまま渡す
+  "src/web/main.ts （関数の外） rollKillLoot ← その場で作った入れ物": 1, // E2E の口 killGearCount（率を測るだけ。本体に触れない）
+};
+ok(same(passes, PASSES), `D9 抽選へ渡す入れ物の形が表と違う: ${JSON.stringify(passes)}`);
+const FLOORS = {
+  "src/loot.ts （関数の外） 型": 1, "src/loot.ts found 書く": 1, "src/loot.ts rollChest 読む": 1,
+  "src/web/main.ts （関数の外） 書く": 2, // 入れ物の宣言と、E2E の口がその場で作る入れ物
+  "src/web/main.ts resetFloorMemory 書く": 1, "src/web/main.ts enterFloor 書く": 1,
+  "src/web/main.ts saveDive 読む": 1, "src/web/main.ts parkPortal 読む": 1, "src/web/main.ts （関数の外） 読む": 1,
+};
+ok(same(floorsAt, FLOORS), `D9 floors の出現が表と違う: ${JSON.stringify(floorsAt)}`);
+ok(stepIn === "!cached && !abyss", `D2 続いた階数を増やす箇所が、初めて入った通常の階の分岐の中にない: ${stepIn}`);
+// D5：保存する項目。潜行と扉の両方へ書き、再開で読む
+const DRY = { "src/save-format.ts （関数の外） 型": 1, "src/web/main.ts saveDive 書く": 1, "src/web/main.ts parkPortal 書く": 1, "src/web/main.ts resumeDive 読む": 1 };
+ok(same(dryAt, DRY), `D5 dryFloors の出現が表と違う: ${JSON.stringify(dryAt)}`);
+// D6：階の記憶を作り直すのは resetFloorMemory だけ（数も必ず一緒に決まる）
+ok(same(caches, { "src/web/main.ts resetFloorMemory": 1 }), `D6 階の記憶 floorCache へ代入する箇所が表と違う: ${JSON.stringify(caches)}`);
 
 if (process.argv.includes("--table")) for (const r of rows) console.log(`深度${String(r.depth).padStart(2)} 合計 ${r.total.toFixed(2)}（討伐 ${r.kill.toFixed(2)} 宝箱 ${r.chestGear.toFixed(2)} 秘宝 ${r.chestRelic.toFixed(2)} 中ボス ${r.elite.toFixed(2)}）／別枠 ${r.fixed} ＋秘宝 ${r.fixedRelic.toFixed(2)}`);
 const lo = rows.reduce((a, b) => (b.total < a.total ? b : a)), hi = rows.reduce((a, b) => (b.total > a.total ? b : a));

@@ -22,7 +22,7 @@ import {
 } from "../progression.ts";
 import { SPELLS, spellByKey, warpDamage } from "../spells.ts";
 import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, itemPower, itemLabel, itemShort, itemValue, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
-import { ARTIFACT_MIN_DEPTH, rollArtifact, rollBossGear, rollChest, rollKillGear } from "../loot.ts";
+import { ARTIFACT_MIN_DEPTH, rollArtifact, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../loot.ts";
 import {
   renderDeathLine, renderRediscovery, renderRumor, renderArcBeat, matchSetPiece, fillStoryletText, fillDungeonText, fillActorText,
   requiemLine, leaveLine, inheritLine, REQUIEM_RELIEF,
@@ -756,7 +756,7 @@ const save = () => {
 function saveDive(): void {
   try {
     if (mode === "dive" && floor && world.current?.alive) {
-      const snap: DiveSnapshot = { depth: floor.depth, hp, inAbyss, player, floor, cache: [...floorCache.entries()], pursuerCount, turnsSinceFloor, setPieceCooldown, quietDescents, wanderTurns, wanderCount };
+      const snap: DiveSnapshot = { depth: floor.depth, hp, inAbyss, player, floor, cache: [...floorCache.entries()], pursuerCount, turnsSinceFloor, setPieceCooldown, quietDescents, wanderTurns, wanderCount, dryFloors: gearTrail.floors };
       store.set(KEYS.dive, encodeDive("dive", snap));
     } else store.remove(KEYS.dive);
   } catch { /* ignore */ }
@@ -769,7 +769,7 @@ function clearDive(): void { try { store.remove(KEYS.dive); } catch { /* ignore 
 function parkPortal(): void {
   try {
     if (mode === "dive" && floor && world.current?.alive) {
-      const snap: DiveSnapshot = { depth: floor.depth, hp, inAbyss, player: floor.returnDoor ? { ...floor.returnDoor } : player, floor, cache: [...floorCache.entries()], pursuerCount, turnsSinceFloor, setPieceCooldown, quietDescents, wanderTurns, wanderCount };
+      const snap: DiveSnapshot = { depth: floor.depth, hp, inAbyss, player: floor.returnDoor ? { ...floor.returnDoor } : player, floor, cache: [...floorCache.entries()], pursuerCount, turnsSinceFloor, setPieceCooldown, quietDescents, wanderTurns, wanderCount, dryFloors: gearTrail.floors };
       store.set(KEYS.portal, encodeDive("portal", snap));
       world.town.returnPortal = { depth: floor.depth };
     }
@@ -934,6 +934,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   miasmaOfSnap: (s: DiveSnapshot | null) => s?.floor ? { echo: (s.floor.hazards ?? []).filter((h) => h.kind === "miasma" && h.src === "echo").length, nat: (s.floor.hazards ?? []).filter((h) => h.kind === "miasma" && h.src !== "echo").length } : null,
   loadDiveSnap: () => loadDive(),           // 保存した潜行を実関数で読む
   loadPortalSnap: () => loadPortal(),       // 保存した扉の盤面を実関数で読む
+  restorePortalNow: () => { restoreFromPortal(); return floor?.depth ?? null; }, // 街の扉から戻る実関数（盤面が無ければ深度だけで階を作り直す）
   resumeSnap: (s: DiveSnapshot | null) => { if (s) resumeDive(s); return mode; }, // 実 resumeDive で盤面へ復元
   getGold: () => world.current?.gold ?? 0,
   // ── P2-A（相棒/縁者の残響）E2E：化石を world.fossils＋floor.fossils に注入し（floor.echo は設定しない）、
@@ -993,12 +994,20 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     return true;
   },
   pendingGear: () => pendingDrops.length,
+  dryCount: () => gearTrail.floors, // 空振りの救済 E2E：本体の数を読むだけ（書く口は作らない＝試験は実際に階を降りて進める）
+  killNativeWith: (vals: number[]) => { // 乱数の出だしを決めて、階に元からいた敵を本物の撃破処理で倒す
+    const m = floor?.monsters.find((x) => x.native && x.hp > 0); if (!m || busy) return false;
+    const inner = rng, next = () => vals.shift() ?? inner.next();
+    rng = { next, pick: <T>(arr: T[]) => arr[Math.floor(next() * arr.length)], int: (k: number) => Math.floor(next() * k) } as Rng;
+    try { m.hp = 0; floor!.monsters = floor!.monsters.filter((x) => x !== m); downOrKill(m); } finally { rng = inner; }
+    return true;
+  },
   killGearCount: (n: number, placed: boolean) => {
     const ch = world.current, m = floor?.monsters.find((x) => x.native); if (!ch || !m) return null;
     const bag = [...(ch.gearBag ?? [])], drops = [...pendingDrops], gold = ch.gold, used = [...(ch.inventory ?? [])].map((x) => ({ ...x }));
     const { native: _mark, ...late } = m; // 後から湧いた敵＝印が無い
     let got = 0;
-    for (let i = 0; i < n; i++) { ch.gearBag = []; pendingDrops = []; rollKillLoot(placed ? m : late); got += ch.gearBag.length + pendingDrops.length; }
+    for (let i = 0; i < n; i++) { ch.gearBag = []; pendingDrops = []; rollKillLoot(placed ? m : late, { floors: 0 }); got += ch.gearBag.length + pendingDrops.length; }
     ch.gearBag = bag; pendingDrops = drops; ch.gold = gold; ch.inventory = used;
     return { got, spawned: floor!.spawned ?? 0 };
   },
@@ -4607,7 +4616,7 @@ function enterFloor(depth: number, fromAbove: boolean, abyss = false, viaDoor = 
   const cached = abyss ? undefined : floorCache.get(depth); // 深淵帯は毎回新規（試練）。通常階は再訪で同じ盤面を復元。
   inAbyss = abyss;
   floor = cached ?? genFloor(world, depth, abyss ? { abyss: true } : undefined);
-  if (!cached && !abyss) floorCache.set(depth, floor); // 初訪のみキャッシュ
+  if (!cached && !abyss) { floorCache.set(depth, floor); gearTrail.floors++; } // 初訪のみキャッシュ。武具の無い階の数も、初めて入った通常の階でだけ増やす
   pursuerCount = 0; turnsSinceFloor = 0;
   wanderTurns = 0; wanderCount = 0; // 経路湧き増援（④）もフロアを跨がない
   armorBuffTurns = 0; attackBuffTurns = 0; hasteTurns = 0; deathDoorTurns = 0; chantTurns = 0; // 術バフはフロアを跨がない（戦闘内のみ）
@@ -5021,6 +5030,14 @@ function markEventFired(): void { quietDescents = 0; }
 // 同一潜行中に訪れた階を保持（再訪で再生成しない＝宝箱/化石/倒した敵の状態が残る。FB：上り下りで宝箱が復活していた）。
 // 潜行ごとにクリア（startDive）。途中状態は DiveSnapshot で保存＝アプリを閉じても同じ深度・盤面から再開。
 let floorCache = new Map<number, Floor>();
+// 空振りの救済（docs/stage-1d-dry-floors-design.md）：最後に武具が出てから初めて入った階の数。潜行ごとに1つで、階の記憶と同じ記録に入る。
+//   書くのは resetFloorMemory と enterFloor と、品を返した loot.ts の抽選だけ。抽選へは必ずこの入れ物そのものを渡す（写しを渡すと 0 に戻らない）。
+const gearTrail: GearTrail = { floors: 0 };
+/** 階の記憶を作り直す唯一の口。続いた階数も必ず一緒に決める。 */
+function resetFloorMemory(cache: Map<number, Floor>, dry: number): void {
+  floorCache = cache;
+  gearTrail.floors = dry;
+}
 let inAbyss = false; // 現在のフロアが深淵帯（奉献の試練）か（帰還の扉を出さない判定に使う：v2）
 // 帰還の試練（4-13C）：聖遺物携行中の追手カウンタ（フロアごとにリセット）
 let pursuerCount = 0;
@@ -5754,7 +5771,7 @@ async function startDive() {
   if (portalDivePending) { portalDivePending = false; restoreFromPortal(); return; }
   if (world.town?.returnPortal) clearPortal(); // 新しい潜行を始めた＝駐機していた帰還の扉（あの階への帰り道）を諦める
   seenThisDive = [];
-  floorCache = new Map(); // 新しい潜行＝階の記憶をリセット（深度1から）
+  resetFloorMemory(new Map(), 0); // 新しい潜行＝階の記憶をリセット（深度1から）
   setPieceCooldown = 0; quietDescents = 0; // 4-10H 第二層：新しい潜行はペーシング調停層もまっさらから
   revenantUsed = false; // 遺物 revenant（不死鳥の灰）：潜行ごと一度きり＝新しい潜行で復活
   blinkUsed = false;    // 秘宝 blink（転移の護符）：潜行ごと一度きり＝新しい潜行で復活
@@ -5796,7 +5813,7 @@ function restoreFromPortal(): void {
     draw(); updateStatus();
   } else {
     // 保険：スナップショット消失＝深度だけ戻す（新規盤面で再生成・farm は一度きりゆえ起きない）。
-    seenThisDive = []; floorCache = new Map();
+    seenThisDive = []; resetFloorMemory(new Map(), 0);
     buildGridDom(VIEW_W, VIEW_H);
     if (world.current) hp = townHealHp();
     enterFloor(depth, true, false, true); // viaDoor=true＝escort 到達を判定しない（issue4）
@@ -5808,7 +5825,7 @@ function restoreFromPortal(): void {
 /** 保存した潜行を再開（boot 時）：街に戻さず、同じ深度・盤面・HP から続ける。 */
 function resumeDive(snap: DiveSnapshot): void {
   mode = "dive"; seenThisDive = []; resetMapView(); // 再開はプレイ視点から（地図/照準を持ち越さない＝グリッド寸法の齟齬を防ぐ）
-  floorCache = new Map(snap.cache);
+  resetFloorMemory(new Map(snap.cache), snap.dryFloors ?? 0);
   floor = snap.floor;
   player = snap.player;
   hp = snap.hp;
@@ -7031,7 +7048,7 @@ function rewardKill(mon: Monster, killLine?: string) {
     if (mon.boss === "area") bossCrossed(); // A3/A4（Phase A）：越えた一行＋曲を迷宮へ戻す（縁なしの主＝3択シートを通らない経路もここで拾う）
     chronicle(world, "legend", `${ch.name}が深度${floor!.depth}で${mon.kind.name}を打ち倒した。`, [ch.id]);
     // 武具（loot.ts）：主と関所は確定、中ボスは高確率。主は深度20から秘宝も（手番末の装備プロンプトへ）
-    const { gear, artifact } = rollBossGear(floor!.depth, mon.boss, rng);
+    const { gear, artifact } = rollBossGear(floor!.depth, mon.boss, rng, gearTrail);
     if (gear) pendingDrops.push(gear);
     if (artifact) { pendingDrops.push(artifact); log("亡骸の奥で、秘宝が妖しく脈打っている。", "warn"); }
     // 奉献の試練・印①：エリアボス（成れの果て）を撃破（4-13A）
@@ -7048,7 +7065,7 @@ function rewardKill(mon: Monster, killLine?: string) {
   } else {
     sfx("kill");
     log(killLine ?? `${mon.kind.name}を倒した。`);
-    rollKillLoot(mon); // 雑魚の討伐報酬（控えめ・深度スケール・farm根絶下なので安全：NetHack流のたまドロップ）
+    rollKillLoot(mon, gearTrail); // 雑魚の討伐報酬（控えめ・深度スケール・farm根絶下なので安全：NetHack流のたまドロップ）
   }
   // 討伐依頼（bounty）：対象種の撃破を数える（純ヘルパを web からのみ呼ぶ＝golden 安全）。
   for (const l of onKillMonster(world, mon.kind.key, floor?.depth ?? 1)) log(l, "cue");
@@ -7056,7 +7073,7 @@ function rewardKill(mon: Monster, killLine?: string) {
 
 /** 雑魚討伐のドロップ（4-10G 拡張・NetHack の death drop 流＝たまに・深度依存）。
  *  金貨~15%／消耗品~6%。武具は1階あたりの量で決まる（loot.ts）。 */
-function rollKillLoot(mon: Monster): void {
+function rollKillLoot(mon: Monster, trail: GearTrail): void {
   const ch = world.current; if (!ch || !floor) return;
   const depth = floor.depth, tier = mon.kind.tier;
   if (rng.next() < 0.15) { // 金貨：亡骸から拾うめぼしい物
@@ -7066,7 +7083,7 @@ function rollKillLoot(mon: Monster): void {
     ch.gold += g; sfx("coin", 0.1);
     log(`亡骸から ${g} 金貨を拾った（所持 ${ch.gold}）。`, "dim");
   }
-  const it = rollKillGear(floor, mon, rng);
+  const it = rollKillGear(floor, mon, rng, trail);
   if (it) { // 武具：荷物へ（消耗品と共有の容量制）
     ch.gearBag ??= [];
     if (packUsed(ch) < packCapacity(ch)) { // 空きがあれば低摩擦の自動収納（従来どおり）
@@ -7826,7 +7843,7 @@ async function chestScene(ce: Chest) {
     // 開けた宝箱はマップから取り除く（空き箱を残さない）
     const i = floor!.chests.indexOf(ce);
     if (i >= 0) floor!.chests.splice(i, 1);
-    const loot = rollChest(depth, rng, { keepsake: () => grantKeepsake(depth), story: () => { const s = rollChestOutcome(db, depth, rng, world, curLevel(), recentSet()); return s?.result ? { id: s.id, result: s.result } : null; } });
+    const loot = rollChest(depth, rng, gearTrail, { keepsake: () => grantKeepsake(depth), story: () => { const s = rollChestOutcome(db, depth, rng, world, curLevel(), recentSet()); return s?.result ? { id: s.id, result: s.result } : null; } });
     if (loot.kind === "artifact") { // 秘宝（深度20から・深いほど出やすい）
       sfx("seal"); log("宝箱の底に、妖しく脈打つ秘宝が眠っていた。", "warn");
       await equipPrompt(loot.item);
@@ -8091,7 +8108,7 @@ function testJump(depth: number): void {
     buildGridDom(VIEW_W, VIEW_H);
   }
   world.diveCount = (world.diveCount ?? 0) + 1; // 別ダンジョンとして生成
-  floorCache = new Map();
+  resetFloorMemory(new Map(), 0);
   enterFloor(depth, true);
   log(`【テスト】深度${depth}へ跳んだ。`, "warn");
   save();
