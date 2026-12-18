@@ -98,7 +98,32 @@ for (const depth of [3, 14, 30, 50]) {
   const drops = (x: typeof f) => { const rng = makeRng(9); return JSON.stringify(Array.from({ length: 40 }, () => x.monsters.map((m) => rollKillGear(x, m, rng)?.name ?? "")).flat()); };
   ok(drops(f) === drops(g), `I17 深度${depth}: 保存して開き直すと落ち方が変わる`);
 }
-// 印を書く箇所と、武具を直に抽選する箇所を、構文木から読んで表と照合する（コメントは読まない）
+// 印（native）の全出現と、武具を直に抽選する箇所を、構文木から読んで表と照合する（コメントは読まない）。
+//   印は「書いている箇所を探す」のでなく、名前の出現をぜんぶ拾って 型・読む・書く・文字列・その他 に分ける。
+//   読むと言い切れる形（値を取り出すだけ）と型の宣言のほかは、書き方によらず「書く」か「文字列」「その他」に落ちて表と合わなくなる。
+//   見えないのは、名前を実行時に組み立てる添字（"nat" + "ive" など）だけ。
+const ASSIGN = (k: ts.SyntaxKind) => k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment;
+function writes(n: ts.Node): boolean { // その式が、代入や増減の書き込み先（分割代入の中を含む）にあるか
+  for (let c = n, p = n.parent; p; c = p, p = p.parent) {
+    if (ts.isBinaryExpression(p) && ASSIGN(p.operatorToken.kind)) { if (p.left === c) return true; break; }
+    if ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)) return true;
+    if (ts.isDeleteExpression(p)) return true;
+    if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === c) return true;
+    if (ts.isStatement(p) || ts.isFunctionLike(p)) break;
+  }
+  return false;
+}
+function markKind(n: ts.Node): string | null { // native という名前の出現なら、その種類
+  const named = (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && n.text === "native";
+  if (!named) return null;
+  let p = n.parent;
+  if (ts.isComputedPropertyName(p)) p = p.parent; // { ["native"]: … }
+  if (ts.isPropertySignature(p) || ts.isLiteralTypeNode(p)) return "型";
+  if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) return "書く"; // 個体を作る箇所（分割代入の左辺に出ても、書く扱いにする）
+  if (ts.isBindingElement(p)) return "読む"; // const { native } = m
+  if ((ts.isPropertyAccessExpression(p) && p.name === n) || (ts.isElementAccessExpression(p) && p.argumentExpression === n)) return writes(p) ? "書く" : "読む";
+  return ts.isIdentifier(n) ? "その他" : "文字列"; // 変数や引数の名前、どこかへ渡す文字列（添字に使える）
+}
 const files = (d: string): string[] => readdirSync(d).flatMap((n) => { const p = join(d, n); return statSync(p).isDirectory() ? files(p) : /\.ts$/.test(n) ? [p] : []; });
 const marks: Record<string, number> = {}, rolls: Record<string, number> = {};
 for (const path of files(join(ROOT, "src"))) {
@@ -106,15 +131,22 @@ for (const path of files(join(ROOT, "src"))) {
   const owner = (n: ts.Node): string => { for (let p = n.parent; p; p = p.parent) if (ts.isFunctionDeclaration(p) && p.name) return p.name.text; return "（関数の外）"; };
   const add = (t: Record<string, number>, n: ts.Node, what = "") => { const k = `${name} ${owner(n)}${what}`; t[k] = (t[k] ?? 0) + 1; };
   const visit = (n: ts.Node): void => {
-    if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && n.name.getText(sf).replace(/["'`[\]]/g, "") === "native") add(marks, n);
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && /(\.native|\["native"\])$/.test(n.left.getText(sf))) add(marks, n);
+    const mk = markKind(n);
+    if (mk) add(marks, n, ` ${mk}`);
     if (ts.isCallExpression(n) && /^(rollItem|rollArtifact)$/.test(n.expression.getText(sf))) add(rolls, n, ` ${n.expression.getText(sf)}`);
     ts.forEachChild(n, visit);
   };
   visit(sf);
 }
 const same = (a: Record<string, number>, b: Record<string, number>) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
-ok(same(marks, { "src/dungeon.ts genFloor": 4 }), `I17 native を書く箇所が表と違う: ${JSON.stringify(marks)}`);
+const MARKS = {
+  "src/dungeon.ts （関数の外） 型": 1,   // Monster の項目の宣言
+  "src/dungeon.ts genFloor 書く": 4,     // 通常の配置・群れの増量・取り巻き（2か所）
+  "src/dungeon.ts genFloor 読む": 1,     // spawned を数える
+  "src/loot.ts rollKillGear 型": 1, "src/loot.ts rollKillGear 読む": 1,
+  "src/web/main.ts （関数の外） 読む": 2, // E2E の口 killGearCount（印のある個体を探す・印を外した写しを作る）
+};
+ok(same(marks, MARKS), `I17 native の出現が表と違う: ${JSON.stringify(marks)}`);
 const ROLLS = {
   "src/loot.ts rollKillGear rollItem": 1, "src/loot.ts rollBossGear rollItem": 1, "src/loot.ts rollBossGear rollArtifact": 1, "src/loot.ts rollChest rollArtifact": 1, "src/loot.ts rollChest rollItem": 1,
   "src/web/main.ts questBoard rollArtifact": 1, // 大命の褒賞
