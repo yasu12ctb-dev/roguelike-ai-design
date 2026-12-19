@@ -1,4 +1,4 @@
-// 武具の落ちる量の検査そのものの検査（手動・CI 外）。設計書 §11 の I16・I17 の「壊して確かめること」を写しの中で起こし、
+// 武具の落ちる量の検査そのものの検査（手動・CI 外）。設計書 §11 の I16・I17 と、救済の設計書 §9 の D1〜D9 の「壊して確かめること」を写しの中で起こし、
 // tools/drop-budget.ts が狙った不変条件で落ちることを確かめる。作業ツリーは変えない。
 // 実行: node --experimental-strip-types tools/drop-mutation.ts
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -32,6 +32,29 @@ const MUTS: Mut[] = [
   { id: "I17-l", what: "native という名前の変数を作る（表に無い出現）", expect: /❌ I17 native の出現.*setupEchoBoard その他\":2/, edits: [[M, "floor.monsters.push({ id, kind, hp: kind.hp, x: t[0].x, y: t[0].y, awake: true, intent: null });", "floor.monsters.push({ id, kind, hp: kind.hp, x: t[0].x, y: t[0].y, awake: true, intent: null }); { const native = true; floor.monsters.at(-1)!.awake = native; }"]] },
   { id: "I17-d", what: "1体あたりの上限を外す", expect: /❌ I17 敵が1体の階の上限/, edits: [[L, "Math.min(KILL_GEAR_CAP, KILL_GEAR_BUDGET / floor.spawned)", "KILL_GEAR_BUDGET / floor.spawned"]] },
   { id: "I17-e", what: "生成時の数でなく今いる敵の数で割る", expect: /❌ I17 生成時の数が無い階/, edits: [[L, "|| !floor.spawned) return null;", ") return null;"], [L, "KILL_GEAR_BUDGET / floor.spawned)", "KILL_GEAR_BUDGET / (floor.spawned || 1))"]] },
+  // ---------- 空振りの救済（1d） ----------
+  { id: "D1-a", what: "討伐で品が出ても、続いた階数を戻さない", expect: /❌ D1 討伐/, edits: [[L, "return found(trail, item, !!item);", "return item;"]] },
+  { id: "D1-b", what: "中ボス・関所・主で戻さない", expect: /❌ D1 (area|gate|elite)/, edits: [[L, "return found(trail, { gear, artifact }, !!(gear || artifact));", "return { gear, artifact };"]] },
+  { id: "D1-c", what: "宝箱の武具で戻さない", expect: /❌ D1 宝箱/, edits: [[L, 'CHEST_GEAR_BUDGET / chests) return found(trail, { kind: "gear", item: rollItem(depth, rng) }, true);', 'CHEST_GEAR_BUDGET / chests) return { kind: "gear", item: rollItem(depth, rng) };']] },
+  { id: "D1-d", what: "品が無くても戻す", expect: /❌ D1 /, edits: [[L, "if (any) trail.floors = 0;", "trail.floors = 0;"]] },
+  { id: "D1-e", what: "宝箱の抽選へ、入れ物の写しを渡す", expect: /❌ D9 入れ物 gearTrail の出現/, edits: [[M, "rollChest(depth, rng, gearTrail, {", "rollChest(depth, rng, { ...gearTrail }, {"]] },
+  { id: "D1-f", what: "主の抽選へ、入れ物の写しを渡す", expect: /❌ D9 入れ物 gearTrail の出現/, edits: [[M, "rollBossGear(floor!.depth, mon.boss, rng, gearTrail)", "rollBossGear(floor!.depth, mon.boss, rng, { ...gearTrail })"]] },
+  { id: "D1-g", what: "討伐の抽選へ、入れ物の写しを渡す", expect: /❌ D9 入れ物 gearTrail の出現/, edits: [[M, "rollKillLoot(mon, gearTrail);", "rollKillLoot(mon, { ...gearTrail });"]] },
+  { id: "D1-h", what: "討伐の包みが、受け取った入れ物でなく新しい入れ物を渡す", expect: /❌ D9 抽選へ渡す入れ物の形/, edits: [[M, "rollKillGear(floor, mon, rng, trail)", "rollKillGear(floor, mon, rng, { floors: trail.floors })"]] },
+  { id: "D2-a", what: "続いた階数を、初めて入った階の分岐の外で増やす", expect: /❌ D2 続いた階数を増やす箇所/, edits: [[M, "{ floorCache.set(depth, floor); gearTrail.floors++; }", "floorCache.set(depth, floor); gearTrail.floors++;"]] },
+  { id: "D2-b", what: "扉の盤面が無いときの作り直しで、0 に戻さない", expect: /❌ D9 入れ物 gearTrail の出現/, edits: [[M, "seenThisDive = []; resetFloorMemory(new Map(), 0);", "seenThisDive = []; resetFloorMemory(new Map(), gearTrail.floors);"]] },
+  { id: "D3-a", what: "救済のしきい値を1つ早める", expect: /❌ D3 深度\d+・続いた階 2: 救済が効かないはずの箱/, edits: [[L, "trail.floors > DRY_FLOORS_MAX) return found", "trail.floors >= DRY_FLOORS_MAX) return found"]] },
+  { id: "D3-b", what: "救済のしきい値を1つ遅らせる", expect: /❌ D3 深度\d+・続いた階 3: 宝箱 \d+ 個のうち/, edits: [[L, "trail.floors > DRY_FLOORS_MAX) return found", "trail.floors > DRY_FLOORS_MAX + 1) return found"]] },
+  { id: "D3-c", what: "救済を罠の判定の後ろへ置く", expect: /❌ D3 深度\d+・続いた階 3: 宝箱 \d+ 個のうち/, edits: [[L, '  if (trail.floors > DRY_FLOORS_MAX) return found(trail, { kind: "gear", item: rollItem(depth, rng) }, true);\n', ""], [L, '  if (roll < CHEST_TRAP) return { kind: "trap" };', '  if (roll < CHEST_TRAP) return { kind: "trap" };\n  if (trail.floors > DRY_FLOORS_MAX) return found(trail, { kind: "gear", item: rollItem(depth, rng) }, true);']] },
+  { id: "D3-d", what: "救済を秘宝の抽選より前へ置く", expect: /❌ D3 深度44・続いた階 3・乱数 0\.001/, edits: [[L, `  if (trail.floors > DRY_FLOORS_MAX) return found(trail, { kind: "gear", item: rollItem(depth, rng) }, true);\n`, ""], [L, "  if (relic > 0 && rng.next() < relic) {", `  if (trail.floors > DRY_FLOORS_MAX) return found(trail, { kind: "gear", item: rollItem(depth, rng) }, true);\n  if (relic > 0 && rng.next() < relic) {`]] },
+  { id: "D4-a", what: "救済の箱で、拾得品を引いてから武具に替える", expect: /❌ D4 /, edits: [[L, "  if (trail.floors > DRY_FLOORS_MAX) return found(", "  if (trail.floors > DRY_FLOORS_MAX && (draw.keepsake(), true)) return found("]] },
+  { id: "D5-a", what: "扉の記録に、続いた階数を書き忘れる", expect: /❌ D5 dryFloors の出現/, edits: [[M, "player: floor.returnDoor ? { ...floor.returnDoor } : player, floor, cache: [...floorCache.entries()], pursuerCount, turnsSinceFloor, setPieceCooldown, quietDescents, wanderTurns, wanderCount, dryFloors: gearTrail.floors };", "player: floor.returnDoor ? { ...floor.returnDoor } : player, floor, cache: [...floorCache.entries()], pursuerCount, turnsSinceFloor, setPieceCooldown, quietDescents, wanderTurns, wanderCount };"]] },
+  { id: "D5-b", what: "再開で、続いた階数を読まない", expect: /❌ D5 dryFloors の出現/, edits: [[M, "resetFloorMemory(new Map(snap.cache), snap.dryFloors ?? 0);", "resetFloorMemory(new Map(snap.cache), 0);"]] },
+  { id: "D6-a", what: "新しい潜行で、階の記憶だけを作り直す（数を 0 にしない）", expect: /❌ D6 階の記憶 floorCache へ代入する箇所/, edits: [[M, "resetFloorMemory(new Map(), 0); // 新しい潜行", "floorCache = new Map(); // 新しい潜行"]] },
+  { id: "D7-a", what: "毎階、最初の箱から必ず出す", expect: /❌ D7 続けて潜ったとき/, edits: [[L, "DRY_FLOORS_MAX = 2;", "DRY_FLOORS_MAX = 0;"]] },
+  { id: "D8-a", what: "討伐にも救済を入れる", expect: /❌ D8 深度\d+: 続いた階数で通常敵の落ち方が変わった/, edits: [[L, "const item = rng.next() < Math.min(KILL_GEAR_CAP, KILL_GEAR_BUDGET / floor.spawned) ?", "const item = trail.floors > DRY_FLOORS_MAX || rng.next() < Math.min(KILL_GEAR_CAP, KILL_GEAR_BUDGET / floor.spawned) ?"]] },
+  { id: "D9-a", what: "率を測る口が、本体の入れ物を渡す", expect: /❌ D9 入れ物 gearTrail の出現/, edits: [[M, "rollKillLoot(placed ? m : late, { floors: 0 });", "rollKillLoot(placed ? m : late, gearTrail);"]] },
+  { id: "D9-b", what: "率を測る口が、終わりに本体の数を書き戻す", expect: /❌ D9 入れ物 gearTrail の出現/, edits: [[M, "ch.gearBag = bag; pendingDrops = drops; ch.gold = gold; ch.inventory = used;", "ch.gearBag = bag; pendingDrops = drops; ch.gold = gold; ch.inventory = used; gearTrail.floors = 0;"]] },
 ];
 function run(edits: Mut["edits"]): { code: number | null; out: string } {
   const dir = mkdtempSync(join(tmpdir(), "drop-mut-"));
