@@ -9,7 +9,7 @@ import type { World } from "../../src/types.ts";
 /** gens 世代を重ねた世界。いまの冒険者は深い階を歩ける強さにしておく。 */
 export function worldOf(seed: number, name: string, gens = 1): World {
   const w = newWorld(seed); w.difficulty = "normal"; w.flags = ["intro_seen"];
-  for (let g = 0; g < gens; g++) { createCharacter(w, `先代${g}`, "wanderer", { relation: "none" }).depth = 5 + (g % 40); fossilizeCurrent(w, "combat", { choice: "accept" }); }
+  for (let g = 0; g < gens; g++) { createCharacter(w, `先代${g}`, "wanderer", { relation: "none" }).depth = 5 + (g % 40); fossilizeCurrent(w, "grievous", { choice: "accept" }); }
   const ch = createCharacter(w, name, "wanderer", { relation: "none" });
   ch.level = 60; ch.stats = { body: 30, power: 30, reason: 20, heart: 20 }; w.diveCount = 1;
   awardSeal(w, "abyss_boss");
@@ -23,7 +23,7 @@ export function deepDive(w: World, depth: number): DiveSnapshot {
   const cache: [number, ReturnType<typeof genFloor>][] = [];
   for (let d = 1; d <= depth; d++) cache.push([d, genFloor(w, d)]);
   const f = cache[depth - 1][1];
-  f.monsters = []; f.fossils = []; f.chests = []; f.shrines = []; f.hazards = []; f.traps = [];
+  f.monsters = []; f.fossils = []; f.chests = []; f.shrines = []; f.hazards = [];
   for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) f.tiles[(AT.y + dy) * f.w + AT.x + dx] = 1;
   f.stairsUp = { x: AT.x - 3, y: AT.y - 3 }; f.stairsDown = { x: AT.x + 3, y: AT.y - 3 };
   f.returnDoor = { x: AT.x + 2, y: AT.y };
@@ -39,7 +39,7 @@ export const floorsOf = (s: DiveSnapshot | null, depth: number): string =>
 export const filler = (chars: number, mark: string): string => (mark + "あ").padEnd(chars, "0123456789");
 
 /** 旧版 v0.176.0 の記録の文字数（measure.ts の実測・seed 1000〜1002 の最大）。 */
-export const LEGACY = { world: 64_705, dive20: 587_509, dive50: 2_405_779 };
+export const LEGACY = { world: 64_905, dive20: 587_509, dive50: 2_405_779 };
 export type LegacySize = "小" | "中" | "大";
 /** 旧キーの状態（設計書 §11.2）。小＝旧い世界（100世代）と退避。中は深度20まで、大は深度50までの旧い潜行を足す。 */
 export function legacyOf(size: LegacySize): Record<string, string> {

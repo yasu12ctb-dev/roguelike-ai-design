@@ -34,7 +34,7 @@ import { awardSeal, createCharacter, fossilizeCurrent, newWorld } from "./src/wo
 import { genFloor } from "./src/dungeon.ts";
 const seeds = ${JSON.stringify(seeds)}, DEPTHS = ${JSON.stringify(DEPTHS)}, out = { dive: {}, w100: [] };
 const worldOf = (seed, gens) => { const w = newWorld(seed); w.difficulty = "normal"; w.flags = ["intro_seen"];
-  for (let g = 0; g < gens; g++) { createCharacter(w, "先代" + g, "wanderer", { relation: "none" }).depth = 5 + (g % 40); fossilizeCurrent(w, "combat", { choice: "accept" }); }
+  for (let g = 0; g < gens; g++) { createCharacter(w, "先代" + g, "wanderer", { relation: "none" }).depth = 5 + (g % 40); fossilizeCurrent(w, "grievous", { choice: "accept" }); }
   const ch = createCharacter(w, "計測者", "wanderer", { relation: "none" }); ch.level = 60; w.diveCount = 1; awardSeal(w, "abyss_boss"); return w; };
 for (const seed of seeds) {
   out.w100.push(JSON.stringify(worldOf(seed, 100)).length);

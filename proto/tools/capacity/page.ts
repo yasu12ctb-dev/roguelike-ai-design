@@ -11,6 +11,9 @@ const SETUP: Record<string, string> = { "sekitsui.dbg": "1", "sekitsui.bgm": "0"
 const $ = (id: string) => document.getElementById(id)!;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const say = (s: string) => { $("log").textContent += s + "\n"; };
+/** 条件が成り立つまで待つ（決め打ちの時間で待たない。端末が遅くても同じ結果にする）。 */
+const until = async (cond: () => boolean, ms: number) => { for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(150)) { try { if (cond()) return true; } catch { /* 読み込みの途中 */ } } return false; };
+const turnsNow = () => decodeDive("dive", localStorage.getItem(KEYS.dive) ?? "")?.wanderTurns ?? -1;
 
 // ---------- 期待の置き場（IndexedDB） ----------
 type Result = { name: string; ok: boolean; detail: string };
@@ -57,7 +60,7 @@ async function step(key: string) { const W = gw(); W.dispatchEvent(new W.Keyboar
 async function doorToTown() { // 帰還の扉まで歩いて、窓で「くぐる」を選ぶ
   for (let i = view().st.px; i < AT.x + 2; i++) await step("ArrowRight");
   if (!(await press(/扉をくぐる/))) return false;
-  for (let i = 0; i < 60; i++) { const v = view(); if (v.st?.mode === "town" && !v.shown) return true; if (v.shown) { await sleep(340); click("#sheetButtons button", 0); } await sleep(100); }
+  for (let i = 0; i < 60; i++) { const v = view(); if (v.st?.mode === "town" && !v.shown) { await until(() => localStorage.getItem(KEYS.dive) === null, 5000); return true; } if (v.shown) { await sleep(340); click("#sheetButtons button", 0); } await sleep(100); }
   return false;
 }
 /** 街の慰霊碑の傍の扉まで歩く。扉の窓が開いたら、その見出しと本文を返す（開いたまま）。 */
@@ -143,8 +146,8 @@ async function check(c: Ctx, route: string, before: string[], e: Expect, running
 const at = (st: any, mode: string, x?: number, y?: number) => { const out: string[] = []; if (st?.mode !== mode) out.push(`場面 ${st?.mode}`); if (mode === "dive") { if (st.depth !== DEPTH) out.push(`深度 ${st.depth}`); if (st.px !== x || st.py !== y) out.push(`位置 ${st.px},${st.py}（期待 ${x},${y}）`); } return out; };
 /** 動いている潜行が訪れた階を持っているか。1手待たせて、書かれた記録で見る。 */
 async function visited(c: Ctx, x: number, y: number): Promise<string[]> {
-  const before = decodeDive("dive", LS.getItem(KEYS.dive) ?? "")?.wanderTurns ?? -1;
-  await step(".");
+  const before = turnsNow();
+  await step("."); await until(() => turnsNow() !== before, 5000);
   if (view().shown) { const v = view(); await sleep(340); click("#sheetButtons button", v.btns.length - 1); await sleep(140); }
   const s = decodeDive("dive", LS.getItem(KEYS.dive) ?? "");
   if (!s) return ["1手待ったあとの潜行の記録が解けない"];
@@ -160,7 +163,7 @@ const R = (kind: "dive" | "portal", c: Ctx, x: number, y: number, turns?: number
 async function routeA(c: Ctx) { // ア 潜行の継続
   const e: Expect = { dive: R("dive", c, AT.x, AT.y + 1, 1), portal: null, world: { id: c.id, portal: null } };
   const before = differs(e);
-  try { await openGame(); await resume(); await step("ArrowDown"); } catch (err) { say(`ア 操作が止まった: ${(err as Error).message}`); }
+  try { await openGame(); await resume(); const t = turnsNow(); await step("ArrowDown"); await until(() => turnsNow() !== t, 5000); } catch (err) { say(`ア 操作が止まった: ${(err as Error).message}`); }
   return check(c, "ア", before, e, async () => { const st = await resume(), out = at(st, "dive", AT.x, AT.y + 1); return out.length ? out : visited(c, AT.x, AT.y + 1); });
 }
 const expectB = (c: Ctx): Expect => ({ dive: null, portal: R("portal", c, AT.x + 2, AT.y), world: { id: c.id, portal: DEPTH } });
@@ -177,7 +180,7 @@ async function routeB(c: Ctx) { // イ 扉で街へ戻る
 async function routeC(c: Ctx) { // ウ 開き直して扉をくぐる
   const e: Expect = { dive: R("dive", c, AT.x + 2, AT.y), portal: null, world: { id: c.id, portal: null } };
   const before = differs(e);
-  try { await openGame(); await resume(); if (await walkToTownDoor()) { await press(/扉をくぐる/); await sleep(500); } else say("ウ 街の扉に着けない"); } catch (err) { say(`ウ 操作が止まった: ${(err as Error).message}`); }
+  try { await openGame(); await resume(); if (await walkToTownDoor()) { await press(/扉をくぐる/); if (!(await until(() => view().st?.mode === "dive" && !view().shown, 20000))) say("ウ 扉をくぐっても潜行にならない"); await until(() => LS.getItem(KEYS.dive) !== null && LS.getItem(KEYS.portal) === null, 5000); } else say("ウ 街の扉に着けない"); } catch (err) { say(`ウ 操作が止まった: ${(err as Error).message}`); }
   return check(c, "ウ", before, e, async () => { const st = await resume(), out = at(st, "dive", AT.x + 2, AT.y); return out.length ? out : visited(c, AT.x + 2, AT.y); });
 }
 

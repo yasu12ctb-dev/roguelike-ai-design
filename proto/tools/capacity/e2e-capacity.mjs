@@ -33,7 +33,7 @@ async function run(tag, init) {
   ok(`${tag}: 「小」のイのあとで止まり、閉じて開き直すのを待つ`, mid.stage === "await-reopen", JSON.stringify(mid).slice(0, 300));
   await p.close(); p = await ctx.newPage(); p.on("pageerror", (e) => errors.push(e.message)); await p.goto(srv.urls[0]); // 閉じて開き直す
   await p.waitForFunction(() => window.__capacity && (window.__capacity.stage === "done" || window.__capacity.stage === "error"), null, { timeout: 600000 });
-  const end = await p.evaluate(() => ({ ...window.__capacity, line: document.querySelector("#result").textContent }));
+  const end = await p.evaluate(() => ({ ...window.__capacity, line: document.querySelector("#result").textContent, notes: document.querySelector("#log").textContent.split("\n").filter((l) => l && !/^[✅❌]|^──|^→|^この端末/.test(l)) }));
   await ctx.close();
   return { ...end, errors };
 }
@@ -55,7 +55,7 @@ try {
   ok("Safari の数え方: 検査の確認が2つとも通る", of(b, /^検査の確認/).every((x) => x.ok) && of(b, /^検査の確認/).length === 2, bad(b).join("\n   "));
   ok("Safari の数え方: 旧キー小はア・イ・ウが全部期待どおり", of(b, /^旧キー小/).length === 13 && of(b, /^旧キー小/).every((x) => x.ok), bad(b).join("\n   "));
   console.log("Safari の数え方で不合格になった項目（見込み）:\n   " + (bad(b).join("\n   ") || "なし"));
-  for (const r of [a, b]) for (const e of r.errors.slice(0, 5)) console.log("  ページの例外: " + e);
+  for (const r of [a, b]) { for (const e of r.errors.slice(0, 5)) console.log("  ページの例外: " + e); for (const n of r.notes ?? []) console.log("  操作の記録: " + n); }
 } catch (e) { ok(`途中で止まった: ${e.message}`, false); }
 await browser.close(); srv.close();
 console.log(`\n=== e2e-capacity：${pass}/${pass + fails.length} pass ===`);
