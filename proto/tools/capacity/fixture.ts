@@ -41,9 +41,10 @@ export const filler = (chars: number, mark: string): string => (mark + "あ").pa
 
 /** 旧版 v0.176.0 の記録の文字数（seed 1000〜1002 の最大。world は第100世代）。measure.ts が実測と同じことを毎回確かめ、違えば exit 1 にする。 */
 export const LEGACY = { world: 64_319, dive20: 587_509, dive50: 2_405_779 };
-export type LegacySize = "小" | "中" | "大";
-/** 旧キーの状態（設計書 §11.2）。小＝旧い世界（100世代）と退避。中は深度20まで、大は深度50までの旧い潜行を足す。 */
+export type LegacySize = "無し" | "小" | "中" | "大";
+/** 旧キーの状態（設計書 §11.2）。無し＝旧キーが1つも無い（試験版の配信元）。小＝旧い世界（100世代）と退避。中は深度20まで、大は深度50までの旧い潜行を足す。 */
 export function legacyOf(size: LegacySize): Record<string, string> {
+  if (size === "無し") return {};
   const kv: Record<string, string> = { "sekitsui.world.v0": filler(LEGACY.world, "旧い世界"), "sekitsui.world.v0.bak": filler(LEGACY.world, "旧い退避") };
   if (size !== "小") kv["sekitsui.dive.v0"] = filler(size === "中" ? LEGACY.dive20 : LEGACY.dive50, "旧い潜行");
   return kv;

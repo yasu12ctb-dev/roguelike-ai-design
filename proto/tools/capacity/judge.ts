@@ -40,3 +40,14 @@ export function differs(get: Get, e: Expect, depth: number): string[] {
 export const LEGACY_KEYS = ["sekitsui.world.v0", "sekitsui.world.v0.bak", "sekitsui.dive.v0", "sekitsui.portal.v0"];
 /** 旧キー4つのうち、入れたときの値と違うもの（消えた・増えたも含む）。 */
 export const legacyChanged = (get: Get, kv: Record<string, string>): string[] => LEGACY_KEYS.filter((k) => (get(k) ?? null) !== (kv[k] ?? null));
+
+/** 記憶域の全部のキーと値の写し。名前と値の組の並び（キーの名前が何であっても、そのまま持てる形）。 */
+export type Copy = [string, string][];
+/** 閉じる前の写しと、いまの記憶域の違い（設計書 §11.7 の P2）。1文字でも違えば出す。空なら全部同じ。 */
+export function copyDiff(copy: Copy, now: Copy): string[] {
+  const was = new Map(copy), is = new Map(now), out: string[] = [];
+  for (const [k, v] of was) { if (!is.has(k)) out.push(`${k}（無くなった）`); else if (is.get(k) !== v) out.push(`${k}（値が違う）`); }
+  for (const k of is.keys()) if (!was.has(k)) out.push(`${k}（増えた）`);
+  if (!out.length && (copy.length !== was.size || now.length !== is.size)) out.push("同じ名前のキーが2つある");
+  return out;
+}

@@ -1,122 +1,310 @@
-// 容量確認のページそのものを、手元の Chromium で通す（設計書 §11.2 の道具の確認。合否を決めるのは実機）。
-//   A Chromium の上限のまま（約524万文字）＝全部の経路が期待どおりになること・詰め物で操作は届くのに 3 が不合格を出すこと。
-//   B iOS の Safari の数え方（日本語まじりの文字列は1文字2バイト・合計 5MiB）をまねた上限＝実機で起こるはずの結果の見込み。
-//   C ページが壊れ方に気づくこと＝確認用でない記録を消さない／開き直しの間に旧キーが変わると 5 が不合格／
-//     操作が届かなければ検査の確認が不合格／書き込みが全部拒まれても結果を出して終わる。
-// 実行: PW_CHROMIUM=<chromium> node tools/capacity/e2e-capacity.mjs
+// 容量確認のページそのものを、手元の Chromium で通す（設計書 docs/stage-1-foundation-design.md §11.7 の 11 の表）。
+//   道具の確認であって、容量の合否ではない。試験ごとに使い捨ての画面（記憶域が空で始まる）を作る。
+//   A 正式な回・Chromium の上限のまま／B 正式な回・Safari の数え方をまねた上限（実機で起こるはずの結果の見込み）
+//   P1〜P8・並行・落ちる地点 は、壊れ方を試験の側で作って、道具が決まりどおりに止まることを見る。
+// 実行: PW_CHROMIUM=<chromium> node --experimental-strip-types --no-warnings tools/capacity/e2e-capacity.mjs [--only A,P2]
 import { chromium } from "playwright";
 import { start } from "./serve.mjs";
+import { abortPut, deadDiveRight, deadTownKeys, dropDoorAt, noLocks, noWrites, pinClock, refuseStartAtMid, safariQuota } from "./e2e-lib.mjs";
+import { REOPEN, START, STEPS, nameOf, planOf, probeName, sizesOf, tagOf } from "./plan.ts";
+import { KEYS, decodeDive, encodeDive, encodeWorld, openWorld } from "../../src/save-format.ts";
 
 const EXEC = process.env.PW_CHROMIUM || process.env.EXEC || "/opt/pw-browsers/chromium-1194/chrome-linux/chrome";
+const ONLY = (() => { const i = process.argv.indexOf("--only"); return i < 0 ? null : process.argv[i + 1].split(","); })();
+/** 住人が、帰還の扉の升に立って始まる時計の値（find-pin.mjs で探した。扉の隣に自分が居ても居なくても、この値で扉の字が隠れる）。 */
+const PIN = 76;
 let pass = 0; const fails = [];
-const ok = (name, cond, extra = "") => { if (cond) pass++; else fails.push(name); console.log(`${cond ? "✅" : "❌"} ${name}${!cond && extra ? "  " + extra : ""}`); };
-const srv = await start({ port: 0 });
+const ok = (name, cond, extra = "") => { if (cond) pass++; else fails.push(name); console.log(`${cond ? "✅" : "❌"} ${name}${!cond && extra ? "\n   " + String(extra).slice(0, 1500) : ""}`); };
+const srv = await start();
 const browser = await chromium.launch({ headless: true, executablePath: EXEC, args: ["--no-sandbox"] });
-const URL0 = srv.urls[0];
+const FORMAL = planOf(sizesOf(null));
+const Q = (sizes) => `?sizes=${encodeURIComponent(sizes)}`, H = (spec) => `#abort=${encodeURIComponent(JSON.stringify(spec))}`;
+const END = ["await-reopen", "done", "halted", "save-failed", "blocked", "error", "stalled", "reopen-blocked", "locked", "old", "idle"];
 
-/** Safari の数え方をまねる。キーと値のバイト数の合計が 5MiB を超える書き込みを断る。 */
-const safariQuota = () => {
-  const bytes = (s) => (/[^\u0000-\u00ff]/.test(s) ? 2 : 1) * s.length, set = Storage.prototype.setItem;
-  Storage.prototype.setItem = function (k, v) {
-    if (this !== window.localStorage) return set.call(this, k, v);
-    let total = bytes(k) + bytes(String(v));
-    for (let i = 0; i < this.length; i++) { const key = this.key(i); if (key !== k) total += bytes(key) + bytes(this.getItem(key)); }
-    if (total > 5 * 1024 * 1024) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-    return set.call(this, k, v);
-  };
-};
-/** 統合版の枠が6回目に読み込まれるとき（＝?sizes=小 で、小のアの開き直し）に、旧い世界を消す。 */
-const dropLegacyOnReopen = () => { if (location.pathname.startsWith("/new/")) { top.__n = (top.__n || 0) + 1; if (top.__n === 6) localStorage.removeItem("sekitsui.world.v0"); } };
-/** 統合版の釦を押しても何も起きないようにする（操作が届かない状態）。 */
-const deadButtons = () => { if (location.pathname.startsWith("/new/")) HTMLElement.prototype.click = function () {}; };
-/** 書き込みを全部断る。 */
-const noWrites = () => { Storage.prototype.setItem = function () { throw new DOMException("The quota has been exceeded.", "QuotaExceededError"); }; };
-
-const snapshot = (p) => p.evaluate(() => ({ ...window.__capacity, line: document.querySelector("#result").textContent, keys: Object.fromEntries(Array.from({ length: localStorage.length }, (_, i) => [localStorage.key(i), localStorage.getItem(localStorage.key(i)).slice(0, 40)])),
-  notes: document.querySelector("#log").textContent.split("\n").filter((l) => l && !/^[✅❌]|^──|^→|^この端末/.test(l)) }));
-async function device(init, pre = {}) {
+/** 使い捨ての画面。init は差し込む細工（[関数, 引数] の並び）。 */
+async function device(init = []) {
   const ctx = await browser.newContext({ viewport: { width: 480, height: 1500 }, serviceWorkers: "block" });
-  if (init) await ctx.addInitScript(init);
-  const errors = [];
-  const open = async (query = "") => { const p = await ctx.newPage(); p.on("pageerror", (e) => errors.push(e.message)); await p.goto(URL0 + query); return p; };
-  if (Object.keys(pre).length) { const p = await open(); await p.evaluate((kv) => { for (const [k, v] of Object.entries(kv)) localStorage.setItem(k, v); }, pre); await p.close(); }
-  return { ctx, errors, open };
+  for (const [fn, arg] of init) await ctx.addInitScript(fn, arg);
+  const errors = [], loads = { n: 0 };
+  ctx.on("request", (r) => { if (r.url().includes("/new/index.html")) loads.n++; });
+  /** ページを開いて、最初の表示が出るまで待つ。 */
+  const open = async (tail = "") => { const p = await ctx.newPage(); p.on("pageerror", (e) => errors.push(e.message)); await p.goto(srv.url + tail); await p.waitForFunction(() => window.__capacity); return p; };
+  return { ctx, errors, loads, open, close: () => ctx.close() };
 }
-const settled = (p, stages) => p.waitForFunction((ss) => window.__capacity && ss.includes(window.__capacity.stage), stages, { timeout: 600000 });
-/** 釦を押して最後まで。閉じて開き直すところで止まれば、ページを閉じて開き直す。 */
-async function run(tag, { init, query = "", reopen = true } = {}) {
-  const d = await device(init); let p = await d.open(query);
-  await p.click("#go"); await settled(p, ["await-reopen", "done", "error", "blocked"]);
-  const mid = await snapshot(p);
-  if (reopen) ok(`${tag}: 最後の状態のイのあとで止まり、閉じて開き直すのを待つ`, mid.stage === "await-reopen", mid.line);
-  if (mid.stage === "await-reopen") { await p.close(); p = await d.open(query); await settled(p, ["done", "error"]); }
-  const end = await snapshot(p); await d.ctx.close();
-  return { ...end, errors: d.errors };
-}
-const bad = (r) => (r.results ?? []).filter((x) => !x.ok).map((x) => `${x.name}${x.detail ? "（" + x.detail + "）" : ""}`);
-const of = (r, re) => (r.results ?? []).filter((x) => re.test(x.name));
-const badNames = (r) => (r.results ?? []).filter((x) => !x.ok).map((x) => x.name.replace(/（.*$/, ""));
-const report = (r) => { for (const x of of(r, /^検査の確認/)) console.log(`  ${x.name.slice(0, 8)}: ${x.detail}`); for (const e of r.errors.slice(0, 5)) console.log("  ページの例外: " + e); for (const n of r.notes ?? []) console.log("  操作の記録: " + n); };
+const settled = (p, stages = END.filter((s) => s !== "idle")) => p.waitForFunction((ss) => window.__capacity && ss.includes(window.__capacity.stage), stages, { timeout: 900000 });
+/** 記憶域の全部のキーの、長さと指紋（値そのものは大きいので運ばない）。1文字でも変われば変わる。 */
+const stored = (p) => p.evaluate(() => { const h = (s) => { let x = 0x811c9dc5; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193); } return `${s.length}:${x >>> 0}`; }; return Object.fromEntries(Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).sort().map((k) => [k, h(localStorage.getItem(k))])); });
+/** 控え（IndexedDB）。run はいまの形式、state は旧い形式。写しは大きいので、有無だけ運ぶ。 */
+const control = (p) => p.evaluate(() => new Promise((res, rej) => {
+  const q = indexedDB.open("capacity-check", 1); q.onupgradeneeded = () => q.result.createObjectStore("kv"); q.onerror = () => rej(q.error);
+  q.onsuccess = () => { const s = q.result.transaction("kv", "readonly").objectStore("kv"), a = s.get("run"), b = s.get("state"); b.onsuccess = () => { const r = a.result; q.result.close(); res({ run: r ? { ...r, copy: r.copy ? r.copy.length : undefined } : null, old: b.result ?? null }); }; };
+}));
+const seen = async (p) => ({ ...(await p.evaluate(() => ({ ...window.__capacity, log: document.querySelector("#log").textContent, frame: document.querySelector("#game").getAttribute("src"), goOff: document.querySelector("#go").disabled }))), ls: await stored(p), ctl: await control(p) });
+const start_ = async (d, tail = "", stages) => { const p = await d.open(tail); await p.click("#go"); await settled(p, stages); return p; };
+/** アプリを完全に閉じて開き直す（ページを閉じ、同じ画面で開き直す）。 */
+const reopen = async (d, p, tail = "") => { await p.close(); const q = await d.open(tail); await settled(q, END); return q; }; // 開いた直後の「まだ始めていません」でも待ち終える
+const mk = (s, name) => (s.items ?? []).find((i) => i.name === name)?.mark;
+const marks = (s, re) => (s.items ?? []).filter((i) => re.test(i.name)).map((i) => i.mark).join("");
+const names = (s, mark) => (s.items ?? []).filter((i) => i.mark === mark).map((i) => `${i.name}${i.detail ? "（" + i.detail.slice(0, 160) + "）" : ""}`);
+const whole = (s, plan) => { const ns = (s.items ?? []).map((i) => i.name); return ns.length === plan.length && new Set(ns).size === ns.length && plan.every((n) => ns.includes(n)); };
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const want = (tag) => !ONLY || ONLY.some((o) => tag.startsWith(o));
+const section = async (tag, f) => { if (!want(tag)) return; const t0 = Date.now(); console.log(`── ${tag}`); try { await f(); } catch (e) { ok(`${tag}: 途中で止まった: ${e.message}`, false, e.stack?.split("\n").slice(1, 3).join(" ")); } console.log(`   （${Math.round((Date.now() - t0) / 1000)} 秒）`); };
+/** 釦を押して、閉じて開き直すところまで（?sizes=無し の部分試験）。 */
+const toReopen = async (d, tail = Q("無し")) => { const p = await start_(d, tail); const s = await seen(p); if (s.stage !== "await-reopen") throw new Error(`開き直し待ちにならない（${s.stage}: ${s.text}）`); return p; };
 
 try {
-  // ---------- A ----------
-  const a = await run("A Chromium の上限"); console.log(a.line);
-  ok("A 最後まで進む", a.stage === "done", a.error);
-  ok("A 上限は約524万文字", a.limit > 5_000_000 && a.limit < 5_400_000, String(a.limit));
-  ok("A 検査の確認が2つとも通る（詰め物で埋めると、操作は届くのに 3 が不合格を出す）", of(a, /^検査の確認/).length === 2 && of(a, /^検査の確認/).every((x) => x.ok), bad(a).join("\n   "));
-  ok("A 大・中・小のア・イ・ウが全部期待どおり（各経路 1〜5 と、小のイ 6＝46項目）", of(a, /^旧キー/).length === 46 && bad(a).length === 0, `${of(a, /^旧キー/).length} 件\n   ${bad(a).join("\n   ")}`);
-  report(a);
+  // ---------- A・B 正式な回 ----------
+  await section("A 正式な回（Chromium の上限）", async () => {
+    const d = await device(); let p = await start_(d); const mid = await seen(p);
+    ok("A 最後の「無し」のイのあとで止まり、閉じて開き直すのを待つ。控えは開き直し待ちで、写しがある", mid.stage === "await-reopen" && mid.ctl.run?.stage === "await-reopen" && mid.ctl.run.copy > 0 && mid.frame === "about:blank", mid.text);
+    p = await reopen(d, p); const a = await seen(p); console.log(a.text.split("\n").map((l) => "   " + l).join("\n"));
+    ok("A 最後まで進む。上限は約524万文字", a.stage === "done" && a.limit > 5_000_000 && a.limit < 5_400_000, `${a.stage} ${a.limit}`);
+    ok("A 項目の名前が、予定の71件と過不足なく同じ", whole(a, FORMAL) && FORMAL.length === 71 && a.summary.formal, String(a.items?.length));
+    ok("A 71件とも合で、全体も4つの状態も合格。検査の確認は2つとも合", a.summary.overall === "合格" && a.summary.bySize.every((b) => b.verdict === "合格") && a.summary.probesOk && /全体 合格/.test(a.text), [...names(a, "否"), ...names(a, "不能")].join("\n   "));
+    ok("A ページの例外が無い", d.errors.length === 0, d.errors.join(" / "));
+    if (a.items?.some((i) => i.mark !== "合")) console.log("   操作の記録（閉じる前のぶんを含む）:\n" + a.log.split("\n").filter((l) => /街の扉|【否】|【不能】|中断/.test(l)).map((l) => "     " + l).join("\n")); // 失敗の経過
+    await d.close();
+  });
+  await section("B 正式な回（Safari の数え方をまねた上限）", async () => {
+    const d = await device([[safariQuota]]); let p = await start_(d); p = await reopen(d, p); const b = await seen(p); console.log(b.text.split("\n").map((l) => "   " + l).join("\n"));
+    ok("B 最後まで進む。上限は約262万文字", b.stage === "done" && b.limit > 2_600_000 && b.limit < 2_630_000, `${b.stage} ${b.limit}`);
+    ok("B 項目の名前が、予定の71件と過不足なく同じ", whole(b, FORMAL) && b.summary.formal, String(b.items?.length));
+    ok("B 検査の確認は2つとも合", b.summary.probesOk, names(b, "不能").join("\n   "));
+    ok("B 大は、ア・イ の出発点が否、残りの15件が同じ名前の不能で、不合格", marks(b, /^旧キー大・ア /) === "否" + "不能".repeat(5) && marks(b, /^旧キー大・イ /) === "否" + "不能".repeat(5) && marks(b, /^旧キー大・ウ /) === "不能".repeat(5) && b.summary.bySize[0].verdict === "不合格", marks(b, /^旧キー大・/));
+    ok("B 中は、アは全部が合、イ の 3・4 が否、ウ の5件が不能で、不合格", marks(b, /^旧キー中・ア /) === "合合合合合合" && marks(b, /^旧キー中・イ /) === "合合合否否合" && marks(b, /^旧キー中・ウ /) === "不能".repeat(5) && b.summary.bySize[1].verdict === "不合格", marks(b, /^旧キー中・/) + "\n   " + names(b, "否").join("\n   "));
+    ok("B 小と無しは全部が合で、合格。全体は不合格", b.summary.bySize[2].verdict === "合格" && b.summary.bySize[3].verdict === "合格" && b.summary.overall === "不合格" && /旧キー無し: 合格/.test(b.text) && /全体 不合格/.test(b.text), JSON.stringify(b.summary.bySize));
+    ok("B 合47・否4・不能20（設計書の例と同じ）", same(b.summary.total, { 合: 47, 否: 4, 不能: 20 }), JSON.stringify(b.summary.total));
+    console.log("   否: " + names(b, "否").join("\n       "));
+    await d.close();
+  });
 
-  // ---------- B ----------
-  const b = await run("B Safari の数え方", { init: safariQuota }); console.log(b.line);
-  ok("B 最後まで進む", b.stage === "done", b.error);
-  ok("B 上限は約262万文字", b.limit > 2_600_000 && b.limit < 2_630_000, String(b.limit));
-  ok("B 検査の確認が2つとも通る", of(b, /^検査の確認/).every((x) => x.ok) && of(b, /^検査の確認/).length === 2, bad(b).join("\n   "));
-  ok("B 旧キー小は16項目とも期待どおり", of(b, /^旧キー小/).length === 16 && of(b, /^旧キー小/).every((x) => x.ok), bad(b).join("\n   "));
-  ok("B 旧キー大は出発点が入らない（3項目）", of(b, /^旧キー大/).length === 3 && of(b, /^旧キー大/).every((x) => !x.ok && /出発点の記録が入らない/.test(x.detail)));
-  ok("B 旧キー中は、アは期待どおり、イで扉が書かれず、ウで戻れない", same(badNames(b).filter((x) => /^旧キー中/.test(x)), ["旧キー中・イ 3 記憶域が期待どおり", "旧キー中・イ 4 開き直した画面が期待どおり", "旧キー中・ウ 2 操作が届いた", "旧キー中・ウ 3 記憶域が期待どおり", "旧キー中・ウ 4 開き直した画面が期待どおり"]), badNames(b).join("\n   "));
-  console.log("B で不合格になった項目（実機の見込み）:\n   " + (bad(b).join("\n   ") || "なし"));
-  report(b);
+  // ---------- P1・P4 始める条件／以前の結果は許可に使わない ----------
+  await section("P1 記憶域が空でない配信元では始めない", async () => {
+    for (const [tag, pre] of [["別の世界", { "sekitsui.world.v1": "本物かもしれない世界" }], ["無関係のキー", { unrelated: "ほかの用途の値" }], ["旧い目印と表に無い名前の世界", { "capacity.owner": "1", "sekitsui.world.v2": "次の世代の世界" }]]) {
+      const d = await device(); let p = await d.open(); await p.evaluate((kv) => { for (const [k, v] of Object.entries(kv)) localStorage.setItem(k, v); }, pre); const before = await stored(p);
+      p = await reopen(d, p); const s1 = await seen(p);
+      ok(`P1 ${tag}: 開くと「確かめられない記録」と出て、釦が効かない`, s1.stage === "blocked" && s1.goOff, s1.text);
+      await p.evaluate(() => { document.querySelector("#go").disabled = false; }); await p.click("#go"); await p.waitForTimeout(500); const s2 = await seen(p);
+      ok(`P1 ${tag}: 釦を効くようにして押しても始まらず、値が残り、控えが作られず、ゲームを開かない`, s2.stage === "blocked" && same(s2.ls, before) && s2.ctl.run === null && d.loads.n === 0, JSON.stringify([s2.stage, s2.ls, s2.ctl.run?.stage, d.loads.n]));
+      await d.close();
+    }
+  });
+  await section("P4 以前の結果は、何の許可にも使わない", async () => {
+    const d = await device(); let p = await start_(d, Q("x")); const done = await seen(p); // 範囲が空の部分試験＝検査の確認だけで完了する
+    ok("P4 支度: 検査の確認だけの部分試験が完了する", done.stage === "done" && done.items.length === 2, done.text);
+    await p.evaluate(() => { localStorage.clear(); localStorage.setItem("sekitsui.world.v1", "あとから置かれた別の世界"); }); const before = await stored(p); // 試験の支度（道具の外からの書き込み）
+    p = await reopen(d, p); const n0 = d.loads.n; const s1 = await seen(p);
+    await p.evaluate(() => { document.querySelector("#go").disabled = false; }); await p.click("#go"); await p.waitForTimeout(500); const s2 = await seen(p);
+    ok("P4 完了のあと、記憶域に別の世界が置かれても、何も消さず、始めず、ゲームを開かない", s1.stage === "done" && s1.goOff && s2.stage === "blocked" && same(s2.ls, before) && d.loads.n === n0 && s2.ctl.run.stage === "done", JSON.stringify([s1.stage, s2.stage, s2.ls]));
+    await p.evaluate(() => localStorage.clear()); p = await reopen(d, p); const s3 = await seen(p);
+    await p.evaluate(() => { document.querySelector("#go").disabled = false; }); await p.click("#go"); await p.waitForTimeout(500); const s4 = await seen(p);
+    ok("P4 控えだけがある（完了）配信元では、記憶域が空でも始めない", s3.stage === "done" && s4.stage === "blocked" && Object.keys(s4.ls).length === 0 && d.loads.n === n0, JSON.stringify([s3.stage, s4.stage, s4.text]));
+    await d.close();
+    const e = await device(); p = await e.open();
+    await p.evaluate(() => new Promise((res) => { const q = indexedDB.open("capacity-check", 1); q.onupgradeneeded = () => q.result.createObjectStore("kv"); q.onsuccess = () => { const t = q.result.transaction("kv", "readwrite"); t.objectStore("kv").put({ stage: "done", results: [{ name: "旧い結果", ok: true, detail: "" }], limit: 1 }, "state"); t.oncomplete = () => { q.result.close(); res(); }; }; }));
+    p = await reopen(e, p); const o1 = await seen(p);
+    await p.evaluate(() => { document.querySelector("#go").disabled = false; }); await p.click("#go"); await p.waitForTimeout(500); const o2 = await seen(p);
+    ok("P4 旧い形式の結果だけがある配信元では、「旧い形式（合否として扱わない）」と出て、始めない", o1.stage === "old" && o1.goOff && /合否として扱わない/.test(o1.text) && !/合格/.test(o1.text) && o2.stage === "blocked" && o2.ctl.run === null && e.loads.n === 0, JSON.stringify([o1.stage, o1.text, o2.stage]));
+    await e.close();
+  });
 
-  // ---------- C ----------
-  { // 確認用でない記録がある配信元では、始めず、やり直さず、何も消さない
-    const pre = { unrelated: "ほかの用途の値" }; const d = await device(null, pre); const p = await d.open();
-    await p.click("#go"); await settled(p, ["blocked", "await-reopen", "done", "error"]); const s1 = await snapshot(p);
-    ok("C1 確認用でない記録があると始めない。その値は残り、何も足さない", s1.stage === "blocked" && same(s1.keys, pre), JSON.stringify(s1.keys));
-    await p.click("#reset"); await p.waitForTimeout(600); const s2 = await snapshot(p);
-    ok("C2 「やり直す」も、確認用でない記録があると何も消さない", s2.stage === "blocked" && same(s2.keys, pre), JSON.stringify(s2.keys));
-    await d.ctx.close();
-  }
-  { // 目印の無い sekitsui. の記録（本物のセーブかもしれない）がある配信元でも同じ
-    const pre = { "sekitsui.world.v1": "本物かもしれない世界", "sekitsui.dive.v0": "本物かもしれない潜行" }; const d = await device(null, pre); const p = await d.open();
-    await p.click("#go"); await settled(p, ["blocked", "await-reopen", "done", "error"]); const s1 = await snapshot(p);
-    await p.click("#reset"); await p.waitForTimeout(600); const s2 = await snapshot(p);
-    ok("C3 目印の無いセーブがあると、始めず、やり直さず、何も変えない", s1.stage === "blocked" && s2.stage === "blocked" && same(s1.keys, pre) && same(s2.keys, pre), JSON.stringify([s1.stage, s2.keys]));
-    await d.ctx.close();
-  }
-  { // 目印がある配信元の「やり直す」は、道具が置いた記録だけを消す
-    const pre = { "capacity.owner": "1", "sekitsui.world.v1": "確認用の世界", "capacity.pad": "詰め物" }; const d = await device(null, pre); const p = await d.open();
-    await Promise.all([p.waitForEvent("load"), p.click("#reset")]); const s = await snapshot(p);
-    ok("C4 目印があれば「やり直す」で確認用の記録が全部消える", Object.keys(s.keys).length === 0, JSON.stringify(s.keys));
-    await d.ctx.close();
-  }
-  {
-    const c = await run("C5 開き直しの間に旧キーが変わる", { init: dropLegacyOnReopen, query: "?sizes=%E5%B0%8F" });
-    ok("C5 開き直しの間に旧い世界が消えると、そのアの 5 だけが不合格になる", c.stage === "done" && same(badNames(c), ["旧キー小・ア 5 旧キーが変わらない"]) && /開き直したあと: sekitsui\.world\.v0/.test(bad(c)[0]), bad(c).join("\n   ") || c.line);
-    report(c);
-  }
-  {
-    const c = await run("C6 操作が届かない", { init: deadButtons, query: "?sizes=%E7%84%A1%E3%81%97", reopen: false });
-    const rows = of(c, /^検査の確認/);
-    ok("C6 操作が届かなければ、検査の確認は2つとも不合格（保存の失敗と取り違えない）", c.stage === "done" && rows.length === 2 && rows.every((x) => !x.ok && /操作が届かなかった/.test(x.detail)), bad(c).join("\n   ") || c.line);
-  }
-  {
-    const c = await run("C7 書き込みが全部拒まれる", { init: noWrites, reopen: false });
-    ok("C7 書き込みが全部拒まれても、止まらずに不合格を表示して終わる", c.stage === "done" && /容量確認: 不合格/.test(c.line) && c.limit === 0 && (c.results ?? []).length === 11 && bad(c).length === 11, c.line + "\n   " + bad(c).join("\n   "));
-  }
+  // ---------- P2 開き直したあとの照合 ----------
+  const tampers = [
+    ["世界を、潜行回数だけ変えて符号化し直した値へ差し替える", async (p) => { const raw = await p.evaluate((k) => localStorage.getItem(k), KEYS.world), o = openWorld(raw); if (o.state !== "ok") throw new Error("世界が読めない"); o.world.diveCount = (o.world.diveCount ?? 0) + 1; await p.evaluate(([k, v]) => localStorage.setItem(k, v), [KEYS.world, encodeWorld(o.world)]); return raw; }, KEYS.world],
+    ["扉の記録の中の1項目（HP）だけ変える", async (p) => { const raw = await p.evaluate((k) => localStorage.getItem(k), KEYS.portal), s = decodeDive("portal", raw); s.hp -= 1; await p.evaluate(([k, v]) => localStorage.setItem(k, v), [KEYS.portal, encodeDive("portal", s)]); return raw; }, KEYS.portal],
+    ["キーを1つ足す", async (p) => { await p.evaluate(() => localStorage.setItem("sekitsui.world.v2", "x")); return null; }, "sekitsui.world.v2"],
+    ["キーを1つ消す", async (p) => { const raw = await p.evaluate(() => localStorage.getItem("sekitsui.dbg")); await p.evaluate(() => localStorage.removeItem("sekitsui.dbg")); return raw; }, "sekitsui.dbg"],
+  ];
+  for (const [i, [tag, tamper, key]] of tampers.entries()) await section(`P2-${i + 1} 違いに気づく: ${tag}`, async () => {
+    const d = await device(); let p = await toReopen(d); const orig = await stored(p);
+    const raw = await tamper(p); const tampered = await stored(p), n0 = d.loads.n;
+    ok(`P2-${i + 1} 支度: 記憶域が変わっている`, !same(orig, tampered));
+    p = await reopen(d, p); const s = await seen(p);
+    ok(`P2-${i + 1} 続けず、控えは中断。記憶域は1文字も変わらず、ゲームを開かない`, s.stage === "halted" && s.ctl.run.stage === "halted" && same(s.ls, tampered) && d.loads.n === n0 && !/new\//.test(s.frame ?? ""), JSON.stringify([s.stage, d.loads.n - n0, s.frame]));
+    ok(`P2-${i + 1} 「閉じて開き直しても記憶域が同じ」は否（違ったキーの名前が出る）、そのあとは不能`, mk(s, nameOf("無し", "イ", REOPEN)) === "否" && names(s, "否").join().includes(key) && marks(s, /^旧キー無し・ウ /) === "不能".repeat(5) && !/合格/.test(s.text), names(s, "否").join("\n   ") + "\n   " + marks(s, /^旧キー無し・ウ /));
+    if (i < 2) { // 元に戻しても続けない
+      await p.evaluate(([k, v]) => localStorage.setItem(k, v), [key, raw]); const back = await stored(p);
+      p = await reopen(d, p); const t = await seen(p);
+      ok(`P2-${i + 1} 値を元に戻して開き直しても、中断の表示のまま続けず、記憶域は変わらず、ゲームを開かない`, same(back, orig) && t.stage === "halted" && same(t.ls, orig) && d.loads.n === n0 && mk(t, nameOf("無し", "イ", REOPEN)) === "否", JSON.stringify([same(back, orig), t.stage, d.loads.n - n0]));
+    }
+    await d.close();
+  });
+  await section("P2-5 中断を控えに書けなかったあと、値を元に戻しても続けない", async () => {
+    const d = await device([[abortPut]]); let p = await toReopen(d); const orig = await stored(p), n0 = d.loads.n;
+    await p.evaluate(() => localStorage.setItem("sekitsui.dbg", "2")); const tampered = await stored(p);
+    p = await reopen(d, p, H({ stage: "halted" })); const s = await seen(p);
+    ok("P2-5 中断の書き込みが中止されると、画面に結果と「控えに残せなかった」が出て、控えは照合中のまま。記憶域は変わらない", s.stage === "save-failed" && /控えへの書き込みが終わりませんでした/.test(s.text) && s.ctl.run.stage === "matching" && s.ctl.run.copy === undefined && same(s.ls, tampered) && d.loads.n === n0, JSON.stringify([s.stage, s.ctl.run.stage, s.text]));
+    await p.evaluate(() => localStorage.setItem("sekitsui.dbg", "1"));
+    p = await reopen(d, p); const t = await seen(p);
+    ok("P2-5 値を元に戻して開き直すと「途中で止まった回」で、続けず、合否を出さず、ゲームを開かない", t.stage === "stalled" && /照合の途中/.test(t.text) && t.goOff && same(t.ls, orig) && d.loads.n === n0 && !/合格/.test(t.text), JSON.stringify([t.stage, t.text, d.loads.n - n0]));
+    await d.close();
+  });
+  await section("P2-6 照合中を控えに書けない間は、比べない", async () => {
+    const d = await device([[abortPut]]); let p = await toReopen(d); const orig = await stored(p), n0 = d.loads.n;
+    p = await reopen(d, p, H({ stage: "matching" })); const s = await seen(p);
+    ok("P2-6 照合中の書き込みが中止されると、比べずに止まり、控えは開き直し待ちのまま（写しも残る）。記憶域は変わらず、ゲームを開かない", s.stage === "reopen-blocked" && s.ctl.run.stage === "await-reopen" && s.ctl.run.copy > 0 && same(s.ls, orig) && d.loads.n === n0 && !s.log.includes(REOPEN), JSON.stringify([s.stage, s.ctl.run.stage, s.text]));
+    p = await reopen(d, p); const t = await seen(p);
+    ok("P2-6 中止をやめて開き直すと、照合へ進み、同じなので続きを行って完了する", t.stage === "done" && mk(t, nameOf("無し", "イ", REOPEN)) === "合" && marks(t, /^旧キー無し・ウ /) === "合".repeat(5) && d.loads.n > n0, t.text);
+    ok("P2-6 部分試験の結果には、合格・不合格の語が出ない。項目は予定とそろう", !/合格|不合格/.test(t.text) && /部分試験（合否ではない）/.test(t.text) && whole(t, planOf(sizesOf("無し"))), t.text);
+    p = await reopen(d, p, ""); const u = await seen(p); // 指定なしで開き直す
+    ok("P5 部分試験の配信元を、指定なしで開き直しても、部分試験の表示のまま", u.stage === "done" && /部分試験（合否ではない）/.test(u.text) && !/合格|不合格/.test(u.text) && u.goOff, u.text);
+    ok("P6 閉じる前の操作の記録が、開き直したあとにも表示される", u.log.includes("この端末の上限") && u.log.includes(`【合】${nameOf("無し", "ア", START)}`) && u.log.includes(`【合】${nameOf("無し", "ウ", STEPS[4])}`), u.log.slice(0, 300));
+    await d.close();
+  });
+
+  // ---------- P3 消すのは決まった名前だけ ----------
+  await section("P3 実行中に、表に無い名前のキーが現れる", async () => {
+    const d = await device(); const p = await d.open(Q("無し")); await p.click("#go");
+    await p.waitForFunction(() => document.querySelector("#log").textContent.includes("── 旧キー"), null, { timeout: 300000 }); // 検査の確認（詰め物で満杯）が済んでから
+    await p.evaluate(() => localStorage.setItem("sekitsui.world.v2", "次の世代の世界")); const mine = (await stored(p))["sekitsui.world.v2"]; // 試験の支度（道具の外からの書き込み）
+    await settled(p); const s = await seen(p);
+    ok("P3 次の支度で止まり（中断）、そのキーの値が残る", s.stage === "halted" && /sekitsui\.world\.v2/.test(s.reason ?? "") && s.ls["sekitsui.world.v2"] === mine && s.frame === "about:blank", JSON.stringify([s.stage, s.reason, s.ls["sekitsui.world.v2"], mine]));
+    ok("P3 止まった時点の確認用の記録も消さず、残りの項目は同じ名前の不能で埋まる", Object.keys(s.ls).length > 1 && whole(s, planOf(sizesOf("無し"))) && names(s, "否").length === 0 && s.ctl.run.stage === "halted", JSON.stringify(Object.keys(s.ls)));
+    await d.close();
+  });
+
+  // ---------- P5 正式な合否は、項目がそろった回にだけ ----------
+  await section("P5-1 部分試験（小）", async () => {
+    const d = await device(); let p = await toReopen(d, Q("小")); const mid = await seen(p);
+    ok("P5-1 開き直しは、指定の最後の状態（小）で1回", mid.stage === "await-reopen" && !/合格|不合格/.test(mid.text));
+    p = await reopen(d, p, Q("小")); const s = await seen(p);
+    ok("P5-1 ?sizes=小 は最後まで進み、合格・不合格の語が出ない。項目は予定の20件", s.stage === "done" && !/合格|不合格/.test(s.text) && whole(s, planOf(sizesOf("小"))) && s.items.length === 20 && s.items.every((i) => i.mark === "合"), s.text);
+    await d.close();
+  });
+  await section("P5-2 1つの状態の出発点だけが入らない", async () => {
+    const d = await device([[refuseStartAtMid]]); let p = await toReopen(d, Q("中,無し")); p = await reopen(d, p); const s = await seen(p);
+    ok("P5-2 中は、ア・イ の出発点が否、1〜5 と ウ が同じ名前の不能。無しは全部が合。項目は予定とそろう", s.stage === "done" && marks(s, /^旧キー中・ア /) === "否" + "不能".repeat(5) && marks(s, /^旧キー中・イ /) === "否" + "不能".repeat(5) && marks(s, /^旧キー中・ウ /) === "不能".repeat(5) && /^合+$/.test(marks(s, /^旧キー無し・/)) && whole(s, planOf(sizesOf("中,無し"))), marks(s, /^旧キー中・/) + " " + marks(s, /^旧キー無し・/));
+    await d.close();
+  });
+  await section("P5-3 書き込みを全部断る（正式な回）", async () => {
+    const d = await device([[noWrites]]); let p = await start_(d); const mid = await seen(p);
+    p = await reopen(d, p); const s = await seen(p);
+    ok("P5-3 止まらずに終わり、項目は71件そろい、合格にならない（出発点は否、検査の確認は不能）", mid.stage === "await-reopen" && s.stage === "done" && whole(s, FORMAL) && s.limit === 0 && s.summary.overall === "不合格" && s.summary.bySize.every((b) => b.verdict === "不合格") && !s.summary.probesOk && marks(s, /^検査の確認 /) === "不能不能" && FORMAL.filter((n) => n.endsWith(START)).every((n) => mk(s, n) === "否"), s.text);
+    ok("P5-3 検査の確認が合でないので、関門には使えないと添える", (s.text.match(/関門には使えない/g) ?? []).length === 4, s.text);
+    await d.close();
+  });
+  await section("P5-4 検査の確認が不能（正式な回）", async () => {
+    const d = await device(); let n = 0;
+    await d.ctx.route("**/new/index.html*", (route) => (n++ < 2 ? route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><html><body></body></html>" }) : route.continue())); // 検査の確認の間だけ、ゲームの読み込みを止める
+    let p = await start_(d); p = await reopen(d, p); const s = await seen(p); console.log(s.text.split("\n").slice(0, 6).map((l) => "   " + l).join("\n"));
+    ok("P5-4 検査の確認は2つとも不能（操作が届かなかった）。否にはしない", marks(s, /^検査の確認 /) === "不能不能" && (s.items ?? []).filter((i) => /^検査の確認/.test(i.name)).every((i) => /操作が届かなかった/.test(i.detail)), names(s, "不能").join("\n   "));
+    ok("P5-4 状態ごとの判定は出るが、「検査の確認が合でないので、関門には使えない」と添える。全体は判定不能", s.stage === "done" && whole(s, FORMAL) && s.summary.bySize.every((b) => b.verdict === "合格") && (s.text.match(/関門には使えない/g) ?? []).length === 4 && s.summary.overall === "判定不能" && /全体 判定不能/.test(s.text), s.text);
+    await d.close();
+  });
+
+  // ---------- P6・P8 操作が届かないことと、保存の失敗を分ける。経過を残す ----------
+  await section("P6 街の扉まで歩けない", async () => {
+    const d = await device([[deadTownKeys]]); let p = await toReopen(d); const mid = await seen(p);
+    ok("P8 扉の記録はあるのに着けないとき、イ の 4 は不能（否にしない）。3 は合", mk(mid, nameOf("無し", "イ", STEPS[2])) === "合" && mk(mid, nameOf("無し", "イ", STEPS[3])) === "不能" && names(mid, "否").length === 0, names(mid, "不能").join("\n   "));
+    const why = mid.items.find((i) => i.name === nameOf("無し", "イ", STEPS[3]))?.detail ?? "";
+    ok("P6 不能の理由に、最後の14手・場面・扉の記録の有無が入る", /最後の14手: /.test(why) && /場面 town/.test(why) && /扉の記録 有り/.test(why), why);
+    p = await reopen(d, p); const s = await seen(p);
+    ok("P6 開き直したあとの表示に、閉じる前の歩く操作の経過が残っている", s.stage === "done" && (s.log.match(/街の扉: キーを16回送っても/g) ?? []).length >= 2 && s.log.indexOf("街の扉: キーを16回送っても") < s.log.indexOf(REOPEN), s.log.split("\n").filter((l) => /街の扉/.test(l)).join("\n   "));
+    ok("P8 開き直したあとのウも、着けなければ 2・3・4 が不能で、否は1つも出ない", marks(s, /^旧キー無し・ウ /) === "合不能不能不能合" && names(s, "否").length === 0 && mk(s, nameOf("無し", "イ", REOPEN)) === "合", marks(s, /^旧キー無し・ウ /) + " " + names(s, "否").join());
+    await d.close();
+  });
+  await section("P8-1 扉で街へ戻る操作が届かない", async () => {
+    const d = await device([[deadDiveRight]]); let p = await toReopen(d); p = await reopen(d, p); const s = await seen(p);
+    ok("P8-1 イ の 2・3・4 と ウ の 1〜5 が不能で、否は1つも出ない（扉の記録が作られていないことを、保存の失敗に数えない）", s.stage === "done" && marks(s, /^旧キー無し・イ /) === "合合不能不能不能合合" && marks(s, /^旧キー無し・ウ /) === "不能".repeat(5) && names(s, "否").length === 0, marks(s, /^旧キー無し・イ /) + " " + marks(s, /^旧キー無し・ウ /) + "\n   " + names(s, "否").join("\n   "));
+    ok("P8-1 検査の確認のイも不能（否にしない）。アは合", mk(s, probeName("イ")) === "不能" && mk(s, probeName("ア")) === "合", marks(s, /^検査の確認 /));
+    await d.close();
+  });
+  await section("P8-2 開き直す前に、扉が記憶域から無くなる", async () => {
+    const d = await device([[dropDoorAt, 8]]); const p = await toReopen(d); const s = await seen(p); // ?sizes=無し では、統合版の8回目の読み込みが イ の開き直し
+    ok("P8-2 扉の記録が無ければ、イ の 4 は否（保存の結果）。3 は操作の直後に見ているので合", mk(s, nameOf("無し", "イ", STEPS[2])) === "合" && mk(s, nameOf("無し", "イ", STEPS[3])) === "否" && /街に扉が無い/.test(names(s, "否").join()), marks(s, /^旧キー無し・イ /) + "\n   " + [...names(s, "否"), ...names(s, "不能")].join("\n   "));
+    await d.close();
+  });
+  await section("P8-3 住人が扉の升に立って始まる（固定試験）", async () => {
+    const d = await device([[pinClock, { v: PIN }]]); let p = await toReopen(d); const mid = await seen(p);
+    ok("P8-3 前提: 扉の字が住人に隠れて始まり、離れて待った（固定が外れていない）", /街の扉: 扉の記録はあるのに、扉の字が見えない。離れて待つ/.test(mid.log) && /街の扉: 扉の字が出た/.test(mid.log), mid.log.split("\n").filter((l) => /街の扉/.test(l)).join("\n   ") || "歩く操作の記録が無い");
+    ok("P8-3 離れて待てば扉へ着き、イ の 4 は合", mk(mid, nameOf("無し", "イ", STEPS[3])) === "合", names(mid, "不能").join("\n   "));
+    p = await reopen(d, p); const s = await seen(p);
+    ok("P8-3 開き直したあとのウも通り、全部が合", s.stage === "done" && s.items.every((i) => i.mark === "合"), [...names(s, "否"), ...names(s, "不能")].join("\n   "));
+    await d.close();
+    // 自分が扉の隣に居て、住人が扉の升に立つ（隣に自分が居る間、その住人は動かない）。歩く操作の繰り返しの道具で作る
+    const e = await browser.newContext({ viewport: { width: 480, height: 1500 }, serviceWorkers: "block" }); await e.addInitScript(pinClock, { v: PIN, from: 3 });
+    const w = await e.newPage(); await w.goto(`${srv.url}walk.html?n=3&size=${encodeURIComponent("無し")}`); await w.waitForFunction(() => ["done", "blocked", "error"].includes(window.__walk?.stage), null, { timeout: 300000 });
+    const r = await w.evaluate(() => window.__walk);
+    ok("P8-3 自分が扉の隣に居て住人が扉の升に立つ回でも、離れて待てば着く（3回とも着く）", r.stage === "done" && r.stuck >= 1 && r.ok === 3 && r.fails.length === 0, JSON.stringify(r));
+    await e.close();
+  });
+
+  // ---------- P7 控えの書き込みが終わるまで、次の変更をしない ----------
+  await section("P7-1 開始の控えが書けない", async () => {
+    const d = await device([[abortPut]]); const p = await start_(d, Q("無し") + H({ stage: "running", nth: 1 })); const s = await seen(p);
+    ok("P7-1 始めず、記憶域に何も書かず、ゲームを開かない。理由が出る", s.stage === "blocked" && /控えに書けないので、始められません/.test(s.text) && Object.keys(s.ls).length === 0 && s.ctl.run === null && d.loads.n === 0, JSON.stringify([s.stage, s.text, s.ls]));
+    await d.close();
+  });
+  await section("P7-2 場面の結果が書けない", async () => {
+    const d = await device([[abortPut]]); let p = await start_(d, Q("無し") + H({ stage: "running", nth: 2 })); const s = await seen(p), n0 = d.loads.n;
+    await p.waitForTimeout(1500); const later = await seen(p);
+    ok("P7-2 次の変更をせずに止まり、理由が出る。控えは1つ前（実行中・結果なし）のまま", s.stage === "save-failed" && /次の変更をせずに止めました/.test(s.text) && s.ctl.run.stage === "running" && s.ctl.run.items.length === 0 && same(later.ls, s.ls) && d.loads.n === n0 && s.frame === "about:blank" && !/合格/.test(s.text), JSON.stringify([s.stage, s.text, s.ctl.run.items.length]));
+    p = await reopen(d, p); const t = await seen(p);
+    ok("落ちる地点: 開き直すと「途中で止まった回」で、合否を出さず、始めることも続けることもできない", t.stage === "stalled" && t.goOff && !/合格/.test(t.text) && same(t.ls, s.ls) && d.loads.n === n0, t.text);
+    await d.close();
+  });
+  await section("P7-3 写しが書けない", async () => {
+    const d = await device([[abortPut]]); let p = await start_(d, Q("無し") + H({ stage: "await-reopen" })); const s = await seen(p), n0 = d.loads.n;
+    ok("P7-3 開き直し待ちに移らずに止まる。控えは実行中のまま、写しは無い", s.stage === "save-failed" && s.ctl.run.stage === "running" && s.ctl.run.copy === undefined && /次の変更をせずに止めました/.test(s.text), JSON.stringify([s.stage, s.ctl.run.stage, s.text]));
+    p = await reopen(d, p); const t = await seen(p);
+    ok("P7-3 開き直すと「途中で止まった回」で、続けない", t.stage === "stalled" && d.loads.n === n0 && same(t.ls, s.ls), t.text);
+    await d.close();
+  });
+  await section("P7-4 照合のあとの「実行中」が書けない", async () => {
+    const d = await device([[abortPut]]); let p = await toReopen(d); const orig = await stored(p), n0 = d.loads.n;
+    p = await reopen(d, p, H({ stage: "running", item: REOPEN })); const s = await seen(p);
+    ok("P7-4 続きを行わずに止まる。控えは照合中のまま。記憶域は変わらず、ゲームを開かない", s.stage === "save-failed" && s.ctl.run.stage === "matching" && same(s.ls, orig) && d.loads.n === n0, JSON.stringify([s.stage, s.ctl.run.stage, d.loads.n - n0]));
+    p = await reopen(d, p); const t = await seen(p);
+    ok("落ちる地点: 照合中を書いたあとで止まった回は、記憶域が写しと同じでも、開き直すと「途中で止まった回」", t.stage === "stalled" && /照合の途中/.test(t.text) && same(t.ls, orig) && d.loads.n === n0, t.text);
+    await d.close();
+  });
+  await section("P7-5 完了が書けない", async () => {
+    const d = await device([[abortPut]]); let p = await toReopen(d);
+    p = await reopen(d, p, H({ stage: "done" })); const s = await seen(p), n0 = d.loads.n;
+    ok("P7-5 画面には結果と「控えに残せなかった」が出る。控えは実行中のまま。部分試験なので、合格・不合格の語は出ない", s.stage === "save-failed" && /控えへの書き込みが終わりませんでした/.test(s.text) && /部分試験（合否ではない）/.test(s.text) && !/合格|不合格/.test(s.text) && s.ctl.run.stage === "running", s.text);
+    p = await reopen(d, p); const t = await seen(p);
+    ok("落ちる地点: 完了を書く前に止まった回は、開き直すと「途中で止まった回」で、合否を出さない", t.stage === "stalled" && !/合格/.test(t.text) && d.loads.n === n0, t.text);
+    await d.close();
+  });
+
+  // ---------- 並行・落ちる地点 ----------
+  await section("並行 同じページを2つ開く・Web Locks が無い", async () => {
+    const d = await device(); const p1 = await d.open(); const p2 = await d.open(); const s2 = await seen(p2);
+    ok("並行 2つめは「使えません」と出て釦が効かず、記憶域にも控えにも書かない", (await seen(p1)).stage === "idle" && s2.stage === "locked" && s2.goOff && Object.keys(s2.ls).length === 0 && s2.ctl.run === null, JSON.stringify([s2.stage, s2.text]));
+    await p2.evaluate(() => { document.querySelector("#go").disabled = false; }); await p2.click("#go"); await p2.waitForTimeout(600); const s2b = await seen(p2);
+    ok("並行 2つめの釦を効くようにして押しても始まらない（記憶域も控えも空のまま、ゲームを開かない）", s2b.stage === "locked" && Object.keys(s2b.ls).length === 0 && s2b.ctl.run === null && d.loads.n === 0, JSON.stringify([s2b.stage, s2b.ls, d.loads.n]));
+    await p1.click("#go"); await p1.waitForFunction(() => window.__capacity.stage === "running"); const p3 = await d.open(Q("無し")); const s3 = await seen(p3);
+    await p3.evaluate(() => { document.querySelector("#go").disabled = false; }); await p3.click("#go"); await p3.waitForTimeout(400);
+    ok("並行 1つめが実行中のとき、あとから開いたページは表示だけで、釦を押しても変わらない", s3.stage === "locked" && s3.goOff && (await seen(p3)).stage === "locked" && (await seen(p1)).stage === "running", JSON.stringify([s3.stage, s3.text]));
+    await d.close();
+    const e = await device([[noLocks]]); const q = await e.open(); const t = await seen(q);
+    ok("並行 Web Locks が無い環境では、釦が効かず、記憶域にも控えにも書かない", t.stage === "locked" && t.goOff && Object.keys(t.ls).length === 0 && t.ctl.run === null, JSON.stringify([t.stage, t.text]));
+    await e.close();
+  });
+  await section("落ちる地点 操作の途中でページを閉じる", async () => {
+    const d = await device(); let p = await d.open(Q("無し")); await p.click("#go");
+    await p.waitForFunction(() => document.querySelector("#log").textContent.includes("── 旧キー"), null, { timeout: 300000 }); await p.waitForTimeout(700);
+    await p.close(); const n0 = d.loads.n; p = await d.open(); await settled(p, END); const s = await seen(p);
+    ok("落ちる地点: 操作の途中で閉じた回は、開き直すと「途中で止まった回」で、合否を出さず、ゲームを開かない", s.stage === "stalled" && /確認の途中/.test(s.text) && !/合格/.test(s.text) && s.goOff && d.loads.n === n0, s.text);
+    const before = s.ls; await p.evaluate(() => { document.querySelector("#go").disabled = false; }); await p.click("#go"); await p.waitForTimeout(500); const t = await seen(p);
+    ok("落ちる地点: 釦を効くようにして押しても始まらず、記憶域は変わらない", t.stage === "blocked" && same(t.ls, before) && d.loads.n === n0, JSON.stringify([t.stage, t.text]));
+    await d.close();
+  });
+  await section("落ちる地点 支度の途中・照合中を書いた直後にページを閉じる", async () => {
+    const d = await device(); let p = await d.open(Q("無し")); await p.click("#go");
+    await p.waitForFunction(() => window.__capacity.stage === "running"); // 控え（実行中）を書き終えて、上限を測っているところ
+    await p.close(); let n0 = d.loads.n; p = await d.open(); await settled(p, END); const s = await seen(p);
+    ok("落ちる地点: 支度の途中で閉じた回は、開き直すと「途中で止まった回」で、合否を出さず、ゲームを開かない", s.stage === "stalled" && s.goOff && !/合格/.test(s.text) && d.loads.n === n0 && s.ctl.run.items.length === 0, JSON.stringify([s.stage, s.text]));
+    await d.close();
+    const e = await device(); p = await toReopen(e); await p.close();
+    p = await e.open(); await p.waitForFunction((n) => document.querySelector("#log").textContent.includes(`【合】${n}`), nameOf("無し", "イ", REOPEN)); await p.close(); // 開き直して、照合が済んだ直後（続きの途中）に閉じる
+    n0 = e.loads.n; p = await e.open(); await settled(p, END); const t = await seen(p);
+    ok("落ちる地点: 開き直したあとの手順の途中で閉じた回は、もう一度開くと「途中で止まった回」で、続けない", t.stage === "stalled" && ["matching", "running"].includes(t.ctl.run.stage) && !/合格/.test(t.text) && e.loads.n === n0, JSON.stringify([t.stage, t.ctl.run.stage, t.text]));
+    await e.close();
+  });
 } catch (e) { ok(`途中で止まった: ${e.message}`, false, e.stack?.split("\n")[1]); }
 await browser.close(); srv.close();
 console.log(`\n=== e2e-capacity：${pass}/${pass + fails.length} pass ===`);
+for (const f of fails) console.log("  ❌ " + f);
 process.exit(fails.length ? 1 : 0);
-/** 同じ中身か。記憶域のキーは並びが決まらないので、キーの順は見ない（配列の順は見る）。 */
-function same(a, b) { const norm = (x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x); return JSON.stringify(norm(a)) === JSON.stringify(norm(b)); }

@@ -9,6 +9,7 @@
 <style>
   body { margin: 0; padding: 16px; padding-top: max(16px, env(safe-area-inset-top)); font: 15px/1.6 -apple-system, sans-serif; background: #0c0f14; color: #e8e2d6; }
   h1 { font-size: 17px; margin: 0 0 8px; }
+  button:disabled { opacity: .45; }
   button { font: inherit; padding: 12px 18px; border-radius: 8px; border: 1px solid #8a7a55; background: #1b2028; color: inherit; }
   #result { margin: 12px 0; padding: 12px; border: 1px solid #8a7a55; border-radius: 8px; font-weight: 700; white-space: pre-wrap; }
   #log { white-space: pre-wrap; font-size: 12px; color: #b9b2a3; }
@@ -16,10 +17,9 @@
 </style>
 </head>
 <body>
-<h1>深蝕 容量確認（公開前・手元の配信専用）</h1>
-<p id="lead">下の釦を1回押して、終わるまで待ちます。「閉じて開き直してください」と出たら、アプリを完全に閉じて、もう一度このページを開きます。</p>
-<button id="go">容量確認を始める</button>
-<button id="reset">やり直す（確認用の記録を消す）</button>
+<h1>深蝕 容量確認（Mac の手元専用）</h1>
+<p id="lead">下の釦を1回押して、終わるまで待ちます。「閉じて開き直してください」と出たら、アプリを完全に閉じて、もう一度このページを開きます。1つの配信元で1回だけです。やり直すときは、配信を起こし直して新しい番号で開きます。</p>
+<button id="go" disabled>容量確認を始める</button>
 <div id="result">まだ始めていません。</div>
 <div id="log"></div>
 <iframe id="game" title="統合版"></iframe>

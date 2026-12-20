@@ -1,0 +1,172 @@
+// 枠の中の統合版を、画面の釦とキー入力で操作する（設計書 docs/stage-1-foundation-design.md §11.7 の 9）。
+//   確認のページ（page.ts）と、歩く操作を繰り返す道具（walk.ts）が使う。記憶域には書かない（読むだけ）。
+import { KEYS, decodeDive, openWorld } from "../../src/save-format.ts";
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** 条件が成り立つまで待つ（決め打ちの時間で待たない。端末が遅くても同じ結果にする）。 */
+export const until = async (cond: () => boolean, ms: number, every = 150) => { for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(every)) { try { if (cond()) return true; } catch { /* 読み込みの途中 */ } } return false; };
+
+/** 保存の結果として、続きが無い（タイトルに「続きから」が無い）。操作が届かないのとは別に扱う。 */
+export class Lost extends Error {}
+/** 操作が届かなかった（保存の結果ではない）。 */
+export class Unreached extends Error {}
+
+/** 街の扉まで歩いた結果。door＝扉の窓の見出しと本文（窓は開いたまま）。
+ *  no-record＝記憶域に扉の記録か世界の印が無い（保存の結果）。unreached＝記録はあるのに着けない（操作が届かない）。 */
+export type Walk = { door: string } | { fail: "no-record" | "unreached"; note: string };
+
+type P = [number, number];
+/** 街の扉が置かれうる升（main.ts の refreshMemorialSites と同じ並び）。扉の字が見えないときに、離れる目安にだけ使う。 */
+const DOOR_CANDS: P[] = [[28, 30], [28, 32], [27, 31], [29, 31], [27, 32], [29, 32]];
+const DIRS: [number, number, string][] = [[0, -1, "ArrowUp"], [0, 1, "ArrowDown"], [-1, 0, "ArrowLeft"], [1, 0, "ArrowRight"], [-1, -1, "y"], [1, -1, "u"], [-1, 1, "b"], [1, 1, "n"]];
+const CODE: Record<string, string> = { ".": "Period", y: "KeyY", u: "KeyU", b: "KeyB", n: "KeyN" };
+const WALKABLE = ["floor", "noble", "ngate"];
+/** 歩く操作の上限（手数と時間）。住人が退くのを待つ時間の上限。 */
+const WALK_MOVES = 260, WALK_MS = 150_000, AWAY = 3, WAIT_DOOR_MS = 45_000;
+/** キーを送っても升が変わらず、窓も開かないことが、この回数つづいたら、キーが効いていないと見て止める。 */
+const DEAD_MOVES = 16;
+
+export function makeGame(frame: HTMLIFrameElement, say: (s: string) => void) {
+  const gw = () => frame.contentWindow as any, gd = () => frame.contentDocument!;
+  const k = (x: number, y: number) => `${x},${y}`;
+
+  /** 枠を空にする（支度と、写しを取る前に呼ぶ。ゲームが同時に書かないようにする）。 */
+  async function close() { if (frame.getAttribute("src") === "about:blank") return; await new Promise<void>((r) => { frame.onload = () => r(); frame.src = "about:blank"; }); }
+  /** 統合版を開く。開き直しも同じ。 */
+  async function open() {
+    await new Promise<void>((r) => { frame.onload = () => r(); frame.src = "about:blank"; });
+    await new Promise<void>((r) => { frame.onload = () => r(); frame.src = `../new/index.html?t=${Date.now()}`; });
+    await sleep(500);
+  }
+  const view = () => { const d = gd(); return {
+    title: !!d.querySelector("#title")?.classList.contains("show"), items: [...d.querySelectorAll("#titleMenu button")].map((b) => (b.textContent || "").trim()),
+    shown: !!d.querySelector("#overlay")?.classList.contains("show"),
+    head: d.querySelector("#sheetHead")?.textContent || "", text: d.querySelector("#sheetText")?.textContent || "", btns: [...d.querySelectorAll("#sheetButtons button")].map((b) => (b.textContent || "").trim()),
+    st: gw().__hazTest?.state?.() ?? null,
+  }; };
+  const click = (sel: string, i: number) => (gd().querySelectorAll(sel)[i] as HTMLElement | undefined)?.click();
+  /** 窓の釦（出たての 300ms は効かないので待つ）。 */
+  async function press(re: RegExp) {
+    for (let i = 0; i < 25; i++) { const v = view(), n = v.shown ? v.btns.findIndex((t) => re.test(t)) : -1; if (n >= 0) { await sleep(340); click("#sheetButtons button", n); await sleep(140); return true; } await sleep(80); }
+    return false;
+  }
+  /** 開いている窓を、最後の釦（とどまる・閉じる）で閉じる。 */
+  async function dismiss() { const v = view(); if (!v.shown) return; await sleep(340); click("#sheetButtons button", v.btns.length - 1); await until(() => !view().shown, 1500, 60); }
+  /** タイトルの「続きから」で、遊べる状態まで進む。 */
+  async function resume() {
+    for (let i = 0; i < 120; i++) {
+      const v = view();
+      if (!v.title && !v.shown && (v.st?.mode === "town" || v.st?.mode === "dive")) return v.st;
+      if (v.title) { const n = v.items.findIndex((t) => /続き/.test(t)); if (n < 0) { if (v.items.length) throw new Lost(`タイトルに「続きから」が無い（${v.items.join("・")}）`); } else click("#titleMenu button", n); }
+      else if (v.shown) { await sleep(340); click("#sheetButtons button", 0); }
+      await sleep(140);
+    }
+    throw new Unreached("遊べる状態に着かない");
+  }
+  const key = (name: string) => { const W = gw(); W.dispatchEvent(new W.KeyboardEvent("keydown", { key: name, code: CODE[name] ?? name, bubbles: true, cancelable: true })); };
+  async function step(name: string) { key(name); await sleep(200); }
+  /** キーを送り、効き目（eff）が見えるまで待つ。見えなければ false。待ち時間を決め打ちにしない。 */
+  async function stepUntil(name: string, eff: () => boolean, ms = 600): Promise<boolean> {
+    key(name);
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(40)) { try { if (eff()) { await sleep(60); return true; } } catch { /* 読み込みの途中 */ } }
+    return false;
+  }
+  /** 効かなければ、もう一度だけ送る（直前の窓が閉じきっていないと、キーが捨てられることがある）。 */
+  const stepSure = async (name: string, eff: () => boolean) => (await stepUntil(name, eff)) || (await stepUntil(name, eff));
+  const turnsNow = () => decodeDive("dive", localStorage.getItem(KEYS.dive) ?? "")?.wanderTurns ?? -1;
+
+  /** 潜行の帰還の扉まで歩いて、窓で「くぐる」を選ぶ。街に着いたら true。 */
+  async function doorToTown() {
+    for (let i = 0; i < 8 && !view().shown; i++) { const x = view().st.px; await stepSure("ArrowRight", () => view().shown || view().st.px !== x); }
+    if (!(await press(/扉をくぐる/))) return false;
+    for (let i = 0; i < 60; i++) { const v = view(); if (v.st?.mode === "town" && !v.shown) { await until(() => localStorage.getItem(KEYS.dive) === null, 5000); return true; } if (v.shown) { await sleep(340); click("#sheetButtons button", 0); } await sleep(100); }
+    return false;
+  }
+
+  // ---------- 街の扉まで歩く ----------
+  /** 記憶域に、扉の記録と、世界が持つ扉の印の両方があるか。 */
+  const doorRecorded = () => { const o = openWorld(localStorage.getItem(KEYS.world) ?? ""); return localStorage.getItem(KEYS.portal) !== null && o.state === "ok" && !!o.world.town.returnPortal; };
+  const townAt = (): P => { const p = gw().__dbg().townPlayer; return [p.x, p.y]; };
+  /** 画面の升目から「扉」の字の升を探し、自分（@）の升との差で、扉の位置を決める。見えなければ null。 */
+  function doorOnScreen(): P | null {
+    const spans = [...gd().querySelectorAll("#grid .cell span")] as HTMLElement[];
+    const me = spans.find((s) => s.textContent === "@"), door = spans.find((s) => s.textContent === "扉");
+    if (!me || !door) return null;
+    const a = me.parentElement!.getBoundingClientRect(), b = door.parentElement!.getBoundingClientRect(), [x, y] = townAt();
+    return [x + Math.round((b.left - a.left) / a.width), y + Math.round((b.top - a.top) / a.height)];
+  }
+  const doorSheet = () => view().shown && /あの階へ戻る/.test(view().head);
+  /** いまの升から、条件に合ういちばん近い升への、最初の1手。道が無ければ null。 */
+  function firstMove(isGoal: (x: number, y: number, walkable: boolean) => boolean, blocked: Set<string>): { key: string; to: P } | null {
+    const grid = gw().__dbg().grid, at = townAt(), prev = new Map<string, [number, number, string] | null>([[k(...at), null]]), q: P[] = [at];
+    let goal: P | null = null;
+    while (q.length && !goal) {
+      const [x, y] = q.shift()!;
+      for (const [dx, dy, name] of DIRS) {
+        const nx = x + dx, ny = y + dy;
+        if (prev.has(k(nx, ny)) || blocked.has(k(nx, ny))) continue;
+        const walkable = WALKABLE.includes(grid[ny]?.[nx]), hit = isGoal(nx, ny, walkable);
+        if (!hit && !walkable) continue;
+        prev.set(k(nx, ny), [x, y, name]);
+        if (hit) { goal = [nx, ny]; break; }
+        q.push([nx, ny]);
+      }
+    }
+    if (!goal) return null;
+    let cur = goal, mv: { key: string; to: P } | null = null;
+    while (prev.get(k(...cur))) { const pr = prev.get(k(...cur))!; mv = { key: pr[2], to: cur }; cur = [pr[0], pr[1]]; }
+    return mv;
+  }
+
+  /** 街の慰霊碑の傍の扉まで歩く。扉の窓が開いたら、その見出しと本文を返す（窓は開いたまま）。
+   *  扉の字が見えなくても、扉が無いと決めない。記憶域に扉の記録と世界の印があるのに見えないときは、
+   *  住人が扉の升に立っている（隣に自分が居る間は動かない）と見て、3升以上離れて、扉の字が出るのを待つ。 */
+  async function walkToTownDoor(): Promise<Walk> {
+    const trace: string[] = [], blocked = new Set<string>(), t0 = Date.now();
+    const noteOf = (why: string) => `${why}（最後の14手: ${trace.join(" → ")}・避けた升 ${[...blocked].join(" ") || "なし"}・場面 ${view().st?.mode}・扉の記録 ${doorRecorded() ? "有り" : "無し"}）`;
+    const fail = (why: string): Walk => { const note = noteOf(why); say(`街の扉: ${note}`); return { fail: "unreached", note }; };
+    /** 1手進む。升が変わらなければ、その升を避ける。 */
+    let dead = 0;
+    const move = async (mv: { key: string; to: P }) => {
+      const [x, y] = townAt();
+      await stepSure(mv.key, () => { const [nx, ny] = townAt(); return nx !== x || ny !== y || view().shown; });
+      const [nx, ny] = townAt(), still = nx === x && ny === y;
+      if (still && !doorSheet()) blocked.add(k(...mv.to));
+      dead = still && !view().shown ? dead + 1 : 0;
+    };
+    let waited = false;
+    for (let i = 0; i < WALK_MOVES && Date.now() - t0 < WALK_MS; i++) {
+      if (dead >= DEAD_MOVES) return fail(`キーを${DEAD_MOVES}回送っても、升が変わらず窓も開かない`);
+      const v = view();
+      trace.push(v.shown ? `窓「${v.head.slice(0, 14)}」釦${v.btns.length}` : townAt().join(",")); if (trace.length > 14) trace.shift();
+      if (v.shown) { if (doorSheet()) return { door: `${v.head} ${v.text}` }; await dismiss(); continue; }
+      if (v.st?.mode !== "town") return fail("街に居ない");
+      const door = doorOnScreen();
+      if (!door) {
+        if (!doorRecorded()) return { fail: "no-record", note: "記憶域に、扉の記録か世界の扉の印が無い" };
+        if (waited) return fail("離れて待っても、扉の字が出ない");
+        // 住人が扉の升に居るかもしれない。候補の升の全部から AWAY 升以上離れて、扉の字が出るのを待つ
+        const far = (x: number, y: number) => DOOR_CANDS.every(([cx, cy]) => Math.max(Math.abs(cx - x), Math.abs(cy - y)) >= AWAY);
+        say(`街の扉: 扉の記録はあるのに、扉の字が見えない。離れて待つ（いま ${townAt().join(",")}）`);
+        for (let j = 0; j < 40 && !far(...townAt()) && dead < DEAD_MOVES && Date.now() - t0 < WALK_MS; j++) {
+          if (view().shown) { await dismiss(); continue; }
+          const mv = firstMove((x, y, walkable) => walkable && far(x, y), blocked);
+          if (!mv) { blocked.clear(); break; }
+          await move(mv);
+        }
+        if (view().shown) await dismiss();
+        const shown = await until(() => !!doorOnScreen(), WAIT_DOOR_MS, 300);
+        say(`街の扉: ${shown ? "扉の字が出た" : "待っても扉の字が出ない"}（離れた升 ${townAt().join(",")}）`);
+        waited = true; blocked.clear();
+        continue;
+      }
+      const mv = firstMove((x, y) => x === door[0] && y === door[1], blocked);
+      if (!mv) { if (!blocked.size) return fail("扉までの道が無い"); blocked.clear(); continue; }
+      await move(mv);
+    }
+    return fail(`${WALK_MOVES}手か${WALK_MS / 1000}秒かけても着かない`);
+  }
+
+  return { open, close, view, click, press, dismiss, resume, step, stepSure, turnsNow, doorToTown, walkToTownDoor, doorOnScreen, doorRecorded };
+}
+export type Game = ReturnType<typeof makeGame>;
