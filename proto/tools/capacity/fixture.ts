@@ -6,13 +6,14 @@ import { maxHp } from "../../src/progression.ts";
 import type { DiveSnapshot } from "../../src/save-format.ts";
 import type { World } from "../../src/types.ts";
 
-/** gens 世代を重ねた世界。いまの冒険者は深い階を歩ける強さにしておく。 */
-export function worldOf(seed: number, name: string, gens = 1): World {
+/** 第 generation 世代の世界（先代は generation − 1 人）。いまの冒険者は深い階を歩ける強さにしておく。 */
+export function worldOf(seed: number, name: string, generation = 1): World {
   const w = newWorld(seed); w.difficulty = "normal"; w.flags = ["intro_seen"];
-  for (let g = 0; g < gens; g++) { createCharacter(w, `先代${g}`, "wanderer", { relation: "none" }).depth = 5 + (g % 40); fossilizeCurrent(w, "grievous", { choice: "accept" }); }
+  for (let g = 0; g < generation - 1; g++) { createCharacter(w, `先代${g}`, "wanderer", { relation: "none" }).depth = 5 + (g % 40); fossilizeCurrent(w, "grievous", { choice: "accept" }); }
   const ch = createCharacter(w, name, "wanderer", { relation: "none" });
   ch.level = 60; ch.stats = { body: 30, power: 30, reason: 20, heart: 20 }; w.diveCount = 1;
   awardSeal(w, "abyss_boss");
+  if (w.generation !== generation) throw new Error(`世代が想定と違う: ${w.generation}`);
   return w;
 }
 
@@ -38,8 +39,8 @@ export const floorsOf = (s: DiveSnapshot | null, depth: number): string =>
 /** 大きさと文字の種類（日本語まじり）だけを合わせた偽の中身。 */
 export const filler = (chars: number, mark: string): string => (mark + "あ").padEnd(chars, "0123456789");
 
-/** 旧版 v0.176.0 の記録の文字数（measure.ts の実測・seed 1000〜1002 の最大）。 */
-export const LEGACY = { world: 64_905, dive20: 587_509, dive50: 2_405_779 };
+/** 旧版 v0.176.0 の記録の文字数（seed 1000〜1002 の最大。world は第100世代）。measure.ts が実測と同じことを毎回確かめ、違えば exit 1 にする。 */
+export const LEGACY = { world: 64_319, dive20: 587_509, dive50: 2_405_779 };
 export type LegacySize = "小" | "中" | "大";
 /** 旧キーの状態（設計書 §11.2）。小＝旧い世界（100世代）と退避。中は深度20まで、大は深度50までの旧い潜行を足す。 */
 export function legacyOf(size: LegacySize): Record<string, string> {
