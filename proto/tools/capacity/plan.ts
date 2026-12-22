@@ -92,17 +92,19 @@ export type Summary = {
   probes: Item[];
   /** 検査の確認が2つとも合か。合でなければ、状態ごとの判定は関門に使えない。 */
   probesOk: boolean;
-  bySize: { size: Size; verdict: Verdict; 合: number; 否: number; 不能: number }[];
-  overall: Verdict;
+  /** 判定は、正式な結果として扱える回にだけ持たせる（それ以外は null）。 */
+  bySize: { size: Size; verdict: Verdict | null; 合: number; 否: number; 不能: number }[];
+  overall: Verdict | null;
   total: { 合: number; 否: number; 不能: number };
 };
 export function summarize(r: { kind: "正式" | "部分"; ended: boolean; sizes: readonly Size[]; plan: readonly string[]; items: readonly Item[] }): Summary {
   const whole = complete(r.plan, r.items), probes = r.items.filter((i) => i.name.startsWith("検査の確認 "));
+  const formal = r.kind === "正式" && r.ended && whole;
   return {
-    formal: r.kind === "正式" && r.ended && whole, complete: whole, probes,
+    formal, complete: whole, probes,
     probesOk: probes.length === 2 && probes.every((i) => i.mark === "合"),
-    bySize: r.sizes.map((size) => { const mine = r.items.filter((i) => i.name.startsWith(tagOf(size))); return { size, verdict: verdictOf(mine), ...count(mine) }; }),
-    overall: verdictOf(r.items), total: count(r.items),
+    bySize: r.sizes.map((size) => { const mine = r.items.filter((i) => i.name.startsWith(tagOf(size))); return { size, verdict: formal ? verdictOf(mine) : null, ...count(mine) }; }),
+    overall: formal ? verdictOf(r.items) : null, total: count(r.items),
   };
 }
 
@@ -115,7 +117,7 @@ export function reportOf(r: { kind: "正式" | "部分"; ended: boolean; sizes: 
     lines.push(`容量確認（正式）: 全体 ${s.overall}（${marks(s.total)}）`, probes);
     for (const b of s.bySize) lines.push(`旧キー${b.size}: ${b.verdict}（${marks(b)}）${s.probesOk ? "" : "　※検査の確認が合でないので、関門には使えない"}`);
   } else {
-    lines.push(r.kind === "部分" ? `部分試験（合否ではない）。範囲: ${r.sizes.join("・") || "検査の確認だけ"}` : "項目の一覧がそろっていないので、合否を出さない");
+    lines.push(r.kind === "部分" ? `部分試験（合否ではない）。範囲: ${r.sizes.join("・") || "検査の確認だけ"}` : !r.ended ? "終わったことを控えに確定できていない回なので、合否を出さない" : "項目の一覧がそろっていないので、合否を出さない");
     lines.push(probes);
     for (const b of s.bySize) lines.push(`旧キー${b.size}: ${marks(b)}`);
   }

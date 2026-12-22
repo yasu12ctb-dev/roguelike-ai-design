@@ -5,7 +5,7 @@
 // 実行: PW_CHROMIUM=<chromium> node --experimental-strip-types --no-warnings tools/capacity/e2e-capacity.mjs [--only A,P2]
 import { chromium } from "playwright";
 import { start } from "./serve.mjs";
-import { abortPut, deadDiveRight, deadTownKeys, dropDoorAt, noLocks, noWrites, pinClock, refuseStartAtMid, safariQuota } from "./e2e-lib.mjs";
+import { abortPut, deadDiveRight, deadTownKeys, deadWaitKey, dropDoorAt, noLocks, noWrites, pinClock, refuseDiveAfterWait, refuseStartAtMid, safariQuota } from "./e2e-lib.mjs";
 import { REOPEN, START, STEPS, nameOf, planOf, probeName, sizesOf, tagOf } from "./plan.ts";
 import { KEYS, decodeDive, encodeDive, encodeWorld, openWorld } from "../../src/save-format.ts";
 
@@ -13,6 +13,9 @@ const EXEC = process.env.PW_CHROMIUM || process.env.EXEC || "/opt/pw-browsers/ch
 const ONLY = (() => { const i = process.argv.indexOf("--only"); return i < 0 ? null : process.argv[i + 1].split(","); })();
 /** 住人が、帰還の扉の升に立って始まる時計の値（find-pin.mjs で探した。扉の隣に自分が居ても居なくても、この値で扉の字が隠れる）。 */
 const PIN = 76;
+/** 固定試験で、開き直したときに自分が居る升（扉の升 28,30 の真上。find-pin.mjs --at 28,29 で、PIN の値のまま扉の字が隠れることを確かめた）。
+ *  住人の置かれ方は、時計と、世界の年代記の行数で決まる。歩く途中で住人にぶつかると年代記が増えるので、毎回同じ記録へ戻してから開き直す（walk.ts の at）。 */
+const BESIDE = "28,29";
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => { if (cond) pass++; else fails.push(name); console.log(`${cond ? "✅" : "❌"} ${name}${!cond && extra ? "\n   " + String(extra).slice(0, 1500) : ""}`); };
 const srv = await start();
@@ -222,12 +225,31 @@ try {
     p = await reopen(d, p); const s = await seen(p);
     ok("P8-3 開き直したあとのウも通り、全部が合", s.stage === "done" && s.items.every((i) => i.mark === "合"), [...names(s, "否"), ...names(s, "不能")].join("\n   "));
     await d.close();
-    // 自分が扉の隣に居て、住人が扉の升に立つ（隣に自分が居る間、その住人は動かない）。歩く操作の繰り返しの道具で作る
-    const e = await browser.newContext({ viewport: { width: 480, height: 1500 }, serviceWorkers: "block" }); await e.addInitScript(pinClock, { v: PIN, from: 3 });
-    const w = await e.newPage(); await w.goto(`${srv.url}walk.html?n=3&size=${encodeURIComponent("無し")}`); await w.waitForFunction(() => ["done", "blocked", "error"].includes(window.__walk?.stage), null, { timeout: 300000 });
+  });
+  await section("P8-4 自分が扉の隣に居て、住人が扉の升に立って始まる（固定試験）", async () => {
+    // 隣に自分が居る間、扉の升の住人は動かない。始まりの記録（自分の升は BESIDE）と時計（PIN）の両方を試験の側で決めて、毎回この条件で始める。
+    // 歩く操作の繰り返しのページは、確認のページと別の、使い捨ての配信にだけ載る（統合版の1回目の読み込みは支度なので、2回目から時計を固定する）
+    const ws = await start({ walk: true });
+    const e = await browser.newContext({ viewport: { width: 480, height: 1500 }, serviceWorkers: "block" }); await e.addInitScript(pinClock, { v: PIN, from: 2 });
+    const w = await e.newPage(); await w.goto(`${ws.url}walk.html?n=3&size=${encodeURIComponent("無し")}&at=${BESIDE}`); await w.waitForFunction(() => ["done", "blocked", "error"].includes(window.__walk?.stage), null, { timeout: 300000 });
     const r = await w.evaluate(() => window.__walk);
-    ok("P8-3 自分が扉の隣に居て住人が扉の升に立つ回でも、離れて待てば着く（3回とも着く）", r.stage === "done" && r.stuck >= 1 && r.ok === 3 && r.fails.length === 0, JSON.stringify(r));
-    await e.close();
+    ok("P8-4 前提: 3回とも、同じ記録・決めた升（扉の隣）から始まり、扉の字は住人に隠れている（固定が外れていない）", r.stage === "done" && r.prints.length === 1 && same(r.starts, [BESIDE]) && r.hidden === 3 && r.stuck === 3, JSON.stringify(r));
+    ok("P8-4 3回とも、離れて待てば扉へ着く", r.stage === "done" && r.ok === 3 && r.fails.length === 0, JSON.stringify(r));
+    await e.close(); ws.close();
+  });
+  await section("P8-5 1手待つ操作が届かない", async () => {
+    const d = await device([[deadWaitKey]]); let p = await toReopen(d); const mid = await seen(p); p = await reopen(d, p); const s = await seen(p);
+    const a4 = s.items.find((i) => i.name === nameOf("無し", "ア", STEPS[3])), c4 = s.items.find((i) => i.name === nameOf("無し", "ウ", STEPS[3]));
+    ok("P8-5 ア の 4 は不能（否にしない）。1〜3 と 5 は合。理由は「ゲームの中の手番が進まない」", marks(mid, /^旧キー無し・ア /) === "合合合合不能合" && /ゲームの中の手番が進まない/.test(a4?.detail ?? ""), marks(mid, /^旧キー無し・ア /) + " " + a4?.detail);
+    ok("P8-5 開き直したあとのウの 4 も不能で、否は1つも出ない（待つ操作が届かないことを、保存の失敗に数えない）", s.stage === "done" && marks(s, /^旧キー無し・ウ /) === "合合合不能合" && /ゲームの中の手番が進まない/.test(c4?.detail ?? "") && names(s, "否").length === 0, marks(s, /^旧キー無し・ウ /) + "\n   " + names(s, "否").join("\n   "));
+    await d.close();
+  });
+  await section("P8-6 1手待って手番は進むのに、潜行の記録が書かれない", async () => {
+    const d = await device([[refuseDiveAfterWait]]); let p = await toReopen(d); const mid = await seen(p); p = await reopen(d, p); const s = await seen(p);
+    const a4 = s.items.find((i) => i.name === nameOf("無し", "ア", STEPS[3])), c4 = s.items.find((i) => i.name === nameOf("無し", "ウ", STEPS[3]));
+    ok("P8-6 ア の 4 は否（保存の結果）。理由は「手番は進んだのに、潜行の記録が書き換わらない」", marks(mid, /^旧キー無し・ア /) === "合合合合否合" && /手番は進んだのに、潜行の記録が書き換わらない/.test(a4?.detail ?? ""), marks(mid, /^旧キー無し・ア /) + " " + a4?.detail);
+    ok("P8-6 開き直したあとのウの 4 も否で、不能にしない", s.stage === "done" && marks(s, /^旧キー無し・ウ /) === "合合合否合" && /手番は進んだのに、潜行の記録が書き換わらない/.test(c4?.detail ?? ""), marks(s, /^旧キー無し・ウ /) + " " + c4?.detail);
+    await d.close();
   });
 
   // ---------- P7 控えの書き込みが終わるまで、次の変更をしない ----------
@@ -268,7 +290,35 @@ try {
     await d.close();
   });
 
+  await section("P7-6 正式な回で、完了が書けない", async () => {
+    const d = await device([[abortPut]]); let p = await start_(d);
+    p = await reopen(d, p, H({ stage: "done" })); const s = await seen(p), n0 = d.loads.n;
+    ok("P7-6 前提: 正式な回で、項目は71件そろい、全部が合（控えに書けていれば「全体 合格」になる回）", s.kind === "正式" && whole(s, FORMAL) && s.items.every((i) => i.mark === "合"), [...names(s, "否"), ...names(s, "不能")].join("\n   "));
+    ok("P7-6 完了を控えに書けなければ、正式な結果として扱わない。合格・不合格の語も「全体」も出ず、判定を持たない。控えは実行中のまま", s.stage === "save-failed" && s.summary.formal === false && s.summary.overall === null && s.summary.bySize.every((b) => b.verdict === null) && !/合格|不合格|判定不能|全体/.test(s.text) && /控えに確定できていない回なので、合否を出さない/.test(s.text) && /合否として使えません/.test(s.text) && s.ctl.run.stage === "running", s.text + "\n   " + JSON.stringify(s.summary?.bySize));
+    ok("P7-6 項目ごとの結果は出る（合71・否0・不能0）", same(s.summary.total, { 合: 71, 否: 0, 不能: 0 }) && /旧キー無し: 合18・否0・不能0/.test(s.text), s.text);
+    p = await reopen(d, p); const t = await seen(p);
+    ok("P7-6 開き直すと「途中で止まった回」で、合否を出さず、ゲームを開かない", t.stage === "stalled" && !/合格|不合格/.test(t.text) && t.goOff && d.loads.n === n0, t.text);
+    await d.close();
+  });
+  await section("P7-7 正式な回で、中断が書けない", async () => {
+    const d = await device([[abortPut]]); const p = await d.open(H({ stage: "halted" })); await p.click("#go");
+    await p.waitForFunction(() => document.querySelector("#log").textContent.includes("── 旧キー"), null, { timeout: 300000 });
+    await p.evaluate(() => localStorage.setItem("sekitsui.world.v2", "次の世代の世界")); // 表に無い名前のキー（P3 と同じ壊れ方）で中断させる
+    await settled(p); const s = await seen(p), n0 = d.loads.n;
+    ok("P7-7 中断を控えに書けなければ、正式な結果として扱わない。項目は71件そろうが、合格・不合格・判定不能の語も「全体」も出ず、判定を持たない。控えは実行中のまま", s.stage === "save-failed" && s.kind === "正式" && whole(s, FORMAL) && s.summary.formal === false && s.summary.overall === null && s.summary.bySize.every((b) => b.verdict === null) && !/合格|不合格|判定不能|全体/.test(s.text) && /合否として使えません/.test(s.text) && /中断: /.test(s.text) && s.ctl.run.stage === "running", s.text);
+    const q = await reopen(d, p); const t = await seen(q);
+    ok("P7-7 開き直すと「途中で止まった回」で、合否を出さず、ゲームを開かない", t.stage === "stalled" && !/合格|不合格/.test(t.text) && t.goOff && d.loads.n === n0, t.text);
+    await d.close();
+  });
+
   // ---------- 並行・落ちる地点 ----------
+  await section("並行 歩く操作の繰り返しのページは、確認のページと同じ配信に載らない", async () => {
+    const get = async (o, f) => (await fetch(`${o}/capacity/${f}`)).status;
+    ok("並行 確認のページの配信には、walk.html も walk.js も無い（404）", (await get(srv.origin, "walk.html")) === 404 && (await get(srv.origin, "walk.js")) === 404 && (await get(srv.origin, "index.html")) === 200 && (await get(srv.origin, "page.js")) === 200);
+    const ws = await start({ walk: true });
+    ok("並行 歩く操作の繰り返しの配信には、確認のページが無い（404）。配信元も別", (await get(ws.origin, "index.html")) === 404 && (await get(ws.origin, "page.js")) === 404 && (await get(ws.origin, "walk.html")) === 200 && (await get(ws.origin, "walk.js")) === 200 && ws.origin !== srv.origin);
+    ws.close();
+  });
   await section("並行 同じページを2つ開く・Web Locks が無い", async () => {
     const d = await device(); const p1 = await d.open(); const p2 = await d.open(); const s2 = await seen(p2);
     ok("並行 2つめは「使えません」と出て釦が効かず、記憶域にも控えにも書かない", (await seen(p1)).stage === "idle" && s2.stage === "locked" && s2.goOff && Object.keys(s2.ls).length === 0 && s2.ctl.run === null, JSON.stringify([s2.stage, s2.text]));

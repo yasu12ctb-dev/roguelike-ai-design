@@ -1,7 +1,13 @@
 // 街の扉まで歩く操作だけを繰り返す道具（設計書 docs/stage-1-foundation-design.md §11.7 の 9「調べる」）。
 //   扉で街へ戻った状態を作り、「開き直して、慰霊碑の傍の扉まで歩く」を n 回くり返して、着かなかった回の経過を残す。
 //   容量確認の合否には使わない。使い捨ての配信元（記憶域が空）でだけ始める。walk-loop.mjs から開く。
-//   指定: ?n=回数&size=大|中|小|無し
+//   鍵も控えも見ずに記憶域へ書くので、確認のページとは別の配信（serve.mjs の start({ walk: true })）にだけ載る。
+//   指定: ?n=回数&size=大|中|小|無し&at=x,y
+//   at  固定試験用。扉で街へ戻った直後の記憶域を、街での自分の升だけ x,y に書き換えて写しを取り、毎回その写しへ戻してから開き直す。
+//       住人の置かれ方は「読み込んだ時刻」と「世界の年代記の行数」で決まる（main.ts の rng）。歩く途中で住人にぶつかって
+//       出会いの場面に答えると年代記が増えるので、時計の固定（e2e-lib.mjs の pinClock）だけでは同じ置かれ方にならない。
+//       毎回同じ記録から始めれば、時計の固定と合わせて、毎回同じ置かれ方になる。
+import { KEYS, encodeWorld, openWorld } from "../../src/save-format.ts";
 import { makeGame } from "./game.ts";
 import { DEPTH, keysNow, material, setup } from "./setup.ts";
 import { sizesOf } from "./plan.ts";
@@ -13,21 +19,38 @@ const game = makeGame($("game") as HTMLIFrameElement, say);
 
 async function main() {
   const q = new URLSearchParams(location.search), n = Number(q.get("n") ?? 20), size = sizesOf(q.get("size") ?? "無し")[0] ?? "無し";
+  const at = q.get("at")?.split(",").map(Number) as [number, number] | undefined;
   if (keysNow().length) return out("blocked", { why: "記憶域が空ではない。何も書かず、始めない" });
   const why = setup(size, material().start);
   if (why) return out("blocked", { why });
   await game.open(); await game.resume();
   if (!(await game.doorToTown())) return out("error", { why: "扉で街へ戻れない" });
+  /** 固定試験の、毎回の始まりの記憶域（全部のキーと値）。at が無ければ null で、前の回の続きから始める。 */
+  let fixed: [string, string][] | null = null;
+  if (at) {
+    await game.close();
+    const o = openWorld(localStorage.getItem(KEYS.world) ?? "");
+    if (o.state !== "ok") return out("error", { why: "支度: 世界の記録が解けない" });
+    o.world.town.pos = { x: at[0], y: at[1] };
+    localStorage.setItem(KEYS.world, encodeWorld(o.world));
+    fixed = keysNow().map((k) => [k, localStorage.getItem(k)!]);
+  }
+  const restore = async () => { if (!fixed) return; await game.close(); localStorage.clear(); for (const [k, v] of fixed) localStorage.setItem(k, v); };
+  /** 記憶域の全部のキーと値の指紋（毎回同じ記録から始まったかを、試験が見る）。 */
+  const printNow = () => { let x = 0x811c9dc5; for (const k of keysNow().sort()) for (const s of [k, localStorage.getItem(k)!]) for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193); } return (x >>> 0).toString(16); };
   const fails: { i: number; note: string }[] = [], ms: number[] = [];
   /** 扉の升の隣（上下左右）に自分が居るか。隣に居る間、扉の升に立った住人は動かない。 */
-  const beside = () => { const p = (($("game") as HTMLIFrameElement).contentWindow as any).__dbg().townPlayer; return Math.abs(p.x - 28) + Math.abs(p.y - 30) <= 1; };
+  const beside = () => { const [x, y] = game.townAt(); return Math.abs(x - 28) + Math.abs(y - 30) <= 1; };
+  const starts: string[] = [], prints: string[] = [];
   let ok = 0, hidden = 0, stuck = 0;
   for (let i = 1; i <= n; i++) {
     out("running", { i, n, ok, fails: fails.length });
     const t0 = Date.now();
     try {
+      await restore(); prints.push(printNow());
       await game.open(); const st = await game.resume();
       if (st?.mode !== "town") throw new Error(`街に居ない（${st?.mode}）`);
+      starts.push(game.townAt().join(","));
       if (!game.doorOnScreen()) { hidden++; if (beside()) stuck++; } // 住人が扉の升に立って始まった回。stuck は、そのうち自分が隣に居た回
       const w = await game.walkToTownDoor();
       if ("fail" in w) fails.push({ i, note: `${w.fail}: ${w.note}` });
@@ -38,6 +61,6 @@ async function main() {
     ms.push(Date.now() - t0);
   }
   await game.close();
-  out("done", { n, size, ok, hidden, stuck, fails, slowest: Math.max(0, ...ms), mean: Math.round(ms.reduce((a, b) => a + b, 0) / Math.max(1, ms.length)) });
+  out("done", { n, size, ok, hidden, stuck, starts: [...new Set(starts)], prints: [...new Set(prints)], fails, slowest: Math.max(0, ...ms), mean: Math.round(ms.reduce((a, b) => a + b, 0) / Math.max(1, ms.length)) });
 }
 main().catch((e) => out("error", { why: e?.message ?? String(e) }));

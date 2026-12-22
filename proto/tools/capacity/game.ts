@@ -73,7 +73,16 @@ export function makeGame(frame: HTMLIFrameElement, say: (s: string) => void) {
   }
   /** 効かなければ、もう一度だけ送る（直前の窓が閉じきっていないと、キーが捨てられることがある）。 */
   const stepSure = async (name: string, eff: () => boolean) => (await stepUntil(name, eff)) || (await stepUntil(name, eff));
-  const turnsNow = () => decodeDive("dive", localStorage.getItem(KEYS.dive) ?? "")?.wanderTurns ?? -1;
+  /** 記憶域の潜行の記録に書かれている手番（保存の結果）。 */
+  const turnsSaved = () => decodeDive("dive", localStorage.getItem(KEYS.dive) ?? "")?.wanderTurns ?? -1;
+  /** 動いているゲームの中の手番（試験用の読み出し口。main.ts の wanderState）。操作が届いたかは、こちらで見る。 */
+  const turnsLive = (): number => gw().__hazTest?.wanderState?.().turns ?? -1;
+  /** 1手待つ。ゲームの中の手番が進んだら true（進まなければ、もう一度だけ送る）。記憶域は見ない。 */
+  async function waitTurn(): Promise<boolean> {
+    const t = turnsLive();
+    for (let i = 0; i < 2; i++) { key("."); if (await until(() => turnsLive() !== t, 3000, 60)) return true; }
+    return false;
+  }
 
   /** 潜行の帰還の扉まで歩いて、窓で「くぐる」を選ぶ。街に着いたら true。 */
   async function doorToTown() {
@@ -167,6 +176,6 @@ export function makeGame(frame: HTMLIFrameElement, say: (s: string) => void) {
     return fail(`${WALK_MOVES}手か${WALK_MS / 1000}秒かけても着かない`);
   }
 
-  return { open, close, view, click, press, dismiss, resume, step, stepSure, turnsNow, doorToTown, walkToTownDoor, doorOnScreen, doorRecorded };
+  return { open, close, view, click, press, dismiss, resume, step, stepSure, turnsSaved, turnsLive, waitTurn, doorToTown, walkToTownDoor, townAt, doorOnScreen, doorRecorded };
 }
 export type Game = ReturnType<typeof makeGame>;

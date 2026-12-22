@@ -67,8 +67,15 @@ function result(r: Run, stage: string, tail = "") {
   show(stage, [reportOf(part), `この端末の上限: ${r.limit.toLocaleString("en-US")} 文字（日本語まじり）`, where(), tail].filter(Boolean).join("\n"),
     { kind: r.kind, sizes: r.sizes, plan: r.plan, items: r.items, limit: r.limit, reason: r.reason, summary: summarize(part) });
 }
-/** 控えに残せなかったときに添える文。部分試験には、合格・不合格の語を使わない。 */
-const unsaved = (r: Run | null, why: string) => `控えへの書き込みが終わりませんでした（${why}）。次の変更をせずに止めました。${r?.kind === "正式" ? "この回は合格ではありません。" : "この回の結果は使えません。"}開き直すと「途中で止まった回」になります。`;
+/** 控えに残せなかったときに添える文。正式な回でも部分試験でも、合格・不合格の語を使わない。 */
+const unsaved = (why: string) => `控えへの書き込みが終わりませんでした（${why}）。次の変更をせずに止めました。この回の結果は、合否として使えません。開き直すと「途中で止まった回」になります。`;
+/** 回を終える（完了・中断）。段階を控えへ書き終えてから、画面の段階を進めて結果を出す。
+ *  書けなければ、控えは前の段階のまま＝終わっていない回なので、正式な結果として扱わず、項目と理由だけを出す（P5・P7）。 */
+async function settle(r: Run, stage: "done" | "halted") {
+  r.notes = lines;
+  try { await save({ ...r, stage }); } catch (e) { return result(r, "save-failed", unsaved((e as Error).message)); }
+  r.stage = stage; result(r, stage);
+}
 
 // ---------- この回 ----------
 let run: Run | null = null;
@@ -97,15 +104,18 @@ const legacyChanged = (kv: Record<string, string>) => legacyChangedIn(get, kv);
 type Ctx = { size: Size; legacy: Record<string, string>; print: string; id: string };
 const ctxOf = (size: Size): Ctx => ({ size, legacy: legacyOf(size), print: run!.print, id: run!.id });
 const at = (st: any, mode: string, x?: number, y?: number) => { const out: string[] = []; if (st?.mode !== mode) out.push(`場面 ${st?.mode}`); if (mode === "dive") { if (st?.depth !== DEPTH) out.push(`深度 ${st?.depth}`); if (st?.px !== x || st?.py !== y) out.push(`位置 ${st?.px},${st?.py}（期待 ${x},${y}）`); } return out; };
-/** 動いている潜行が訪れた階を持っているか。1手待たせて、書かれた記録で見る。 */
+/** 動いている潜行が訪れた階を持っているか。1手待たせて、書かれた記録で見る。
+ *  待つ操作が届いたかは、ゲームの中の手番で見る（記憶域では見ない）。届かなければ Unreached（＝不能。保存の失敗に数えない。P8）。
+ *  手番は進んだのに記録が期待と違えば、保存の結果（＝否）。 */
 async function visited(c: Ctx, x: number, y: number): Promise<string[]> {
-  const before = game.turnsNow();
-  await game.step("."); if (!(await until(() => game.turnsNow() !== before, 3000))) { await game.step("."); await until(() => game.turnsNow() !== before, 3000); }
+  const before = game.turnsSaved();
+  if (!(await game.waitTurn())) throw new Unreached("1手待つ操作が届かない（ゲームの中の手番が進まない）");
+  await until(() => game.turnsSaved() !== before, 3000); // 記録が書かれるのを待つ。書かれなければ、下で否になる
   await game.dismiss();
   const s = decodeDive("dive", LS.getItem(KEYS.dive) ?? "");
   if (!s) return ["1手待ったあとの潜行の記録が解けない"];
   const out: string[] = [];
-  if (s.wanderTurns === before) out.push("1手待っても潜行の記録が書き換わらない");
+  if (s.wanderTurns === before) out.push("1手待って手番は進んだのに、潜行の記録が書き換わらない");
   if (s.cache.length !== DEPTH) out.push(`動いている潜行の訪れた階 ${s.cache.length}`);
   if (printOf(floorsOf(s, DEPTH)) !== c.print) out.push("動いている潜行の49階の指紋が違う");
   if (s.player.x !== x || s.player.y !== y) out.push(`1手待ったあとの位置 ${s.player.x},${s.player.y}`);
@@ -129,7 +139,7 @@ async function see(c: Ctx, e: Expect, op: () => Promise<string[]>, reopened: () 
   return { before, reached, note, d3, d4, d5: [d5a.length ? `操作の直後: ${d5a.join("・")}` : "", d5b.length ? `開き直したあと: ${d5b.join("・")}` : ""].filter(Boolean) };
 }
 const routeA = (c: Ctx) => see(c, { dive: R(c, AT.x, AT.y + 1, 1), portal: null, world: W(c, null) }, // ア 潜行の継続
-  async () => { await openGame(); await game.resume(); const t = game.turnsNow(); await game.stepSure("ArrowDown", () => game.view().st?.py === AT.y + 1); await until(() => game.turnsNow() !== t, 5000); return at(game.view().st, "dive", AT.x, AT.y + 1); },
+  async () => { await openGame(); await game.resume(); const t = game.turnsSaved(); await game.stepSure("ArrowDown", () => game.view().st?.py === AT.y + 1); await until(() => game.turnsSaved() !== t, 5000); return at(game.view().st, "dive", AT.x, AT.y + 1); },
   async () => { const out = at(await game.resume(), "dive", AT.x, AT.y + 1); return out.length ? out : visited(c, AT.x, AT.y + 1); });
 const routeB = (c: Ctx) => see(c, { dive: null, portal: R(c, AT.x + 2, AT.y), world: W(c, DEPTH) }, // イ 扉で街へ戻る
   async () => { await openGame(); await game.resume(); return (await game.doorToTown()) ? at(game.view().st, "town") : ["扉で街へ戻れない"]; },
@@ -208,18 +218,17 @@ async function park() {
 async function finish() {
   const r = run!;
   await game.close();
-  r.stage = "done"; r.notes = lines;
-  try { await save(r); result(r, "done"); } catch (e) { result(r, "save-failed", unsaved(r, (e as Error).message)); }
+  await settle(r, "done");
 }
 /** 途中で止まる。控えに書けないときは、何も変えずに画面にだけ出す。それ以外は、残りを不能にして中断を控えへ書く。 */
 async function stop(e: unknown) {
   const r = run!;
   try { await game.close(); } catch { /* 枠を空にできなくても、続ける */ }
-  if (e instanceof SaveFail) return show("save-failed", unsaved(r, e.message), { kind: r.kind, items: r.items, plan: r.plan });
+  if (e instanceof SaveFail) return show("save-failed", unsaved(e.message), { kind: r.kind, items: r.items, plan: r.plan });
   const reason = e instanceof Foreign ? e.message : `途中で止まりました: ${(e as Error)?.message ?? e}`;
   say(`中断: ${reason}`);
-  r.items = fillRest(r.plan, r.items, `中断したので、実施していない（${reason}）`); r.stage = "halted"; r.reason = reason; r.notes = lines;
-  try { await save(r); result(r, "halted"); } catch (x) { result(r, "save-failed", unsaved(r, (x as Error).message)); }
+  r.items = fillRest(r.plan, r.items, `中断したので、実施していない（${reason}）`); r.reason = reason;
+  await settle(r, "halted");
 }
 
 /** 釦を押したとき。始めるのは、その配信元の記憶域と控えが両方とも空のときだけ（P1）。 */
@@ -250,13 +259,12 @@ async function afterReopen(saved: Run) {
     put(nameOf(last, "イ", REOPEN), "否", diff.join("／"));
     r.reason = `閉じて開き直したあとの記憶域が、閉じる前の写しと違う（${diff.slice(0, 4).join("、")}${diff.length > 4 ? ` ほか${diff.length - 4}件` : ""}）。記憶域には触れていません。`;
     say(`中断: ${r.reason}`);
-    r.items = fillRest(r.plan, r.items, "記憶域が写しと違ったので、実施していない"); r.stage = "halted";
-    try { await save(r); result(r, "halted"); } catch (e) { result(r, "save-failed", unsaved(r, (e as Error).message)); }
-    return;
+    r.items = fillRest(r.plan, r.items, "記憶域が写しと違ったので、実施していない");
+    return settle(r, "halted");
   }
   // 3. 同じなら、控えを実行中へ書き換え終えてから、枠を開いて続ける
   put(nameOf(last, "イ", REOPEN), "合");
-  try { await save({ ...r, stage: "running" }); } catch (e) { return show("save-failed", unsaved(r, (e as Error).message), { kind: r.kind, items: r.items, plan: r.plan }); }
+  try { await save({ ...r, stage: "running" }); } catch (e) { return show("save-failed", unsaved((e as Error).message), { kind: r.kind, items: r.items, plan: r.plan }); }
   r.stage = "running"; armed = true;
   try {
     await third(ctxOf(last), r.items.find((i) => i.name === nameOf(last, "イ", STEPS[2]))?.mark ?? null);

@@ -60,3 +60,13 @@ export const dropDoorAt = (at) => {
 };
 /** Web Locks が無い環境。 */
 export const noLocks = () => { Object.defineProperty(Navigator.prototype, "locks", { get: () => undefined, configurable: true }); };
+/** 潜行の間、「1手待つ」キー（.）が統合版に届かないようにする（開き直したあとに、待つ操作だけが届かない）。 */
+export const deadWaitKey = () => { if (location.pathname.startsWith("/new/")) window.addEventListener("keydown", (e) => { if (e.key === ".") e.stopImmediatePropagation(); }, true); };
+/** 「1手待つ」キーが押されたあとの、潜行の記録の書き込みを断る
+ *  （待つ操作は届いて手番は進むのに、記録が書かれない＝保存の失敗）。 */
+export const refuseDiveAfterWait = () => {
+  if (!location.pathname.startsWith("/new/")) return;
+  let armed = false; const set = Storage.prototype.setItem;
+  window.addEventListener("keydown", (e) => { if (e.key === ".") armed = true; }, true);
+  Storage.prototype.setItem = function (k, v) { if (armed && k === "sekitsui.dive.v1") throw new DOMException("The quota has been exceeded.", "QuotaExceededError"); return set.call(this, k, v); };
+};

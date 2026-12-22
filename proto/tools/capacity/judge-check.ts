@@ -137,6 +137,12 @@ ok("判定: 名前が予定と過不足なく同じときだけ、そろって�
   const t4 = reportOf({ kind: "正式", ended: false, sizes: sizesOf(null), plan: formal, items: allOk });
   ok("部分試験: 全部が合でも否があっても、合格・不合格の語が出ない", [t1, t2].every((t) => !/合格|不合格/.test(t) && /部分試験（合否ではない）/.test(t)), t1 + "\n" + t2);
   ok("正式でも、項目が欠けた回と終わっていない回には、合格・不合格の語が出ない", [t3, t4].every((t) => !/合格|不合格/.test(t)), t3 + "\n" + t4);
+  { // 終わったことを控えに確定できていない回は、71件が全部合でも、判定を持たない（画面にも __capacity にも出さない）
+    const s = summarize({ kind: "正式", ended: false, sizes: sizesOf(null), plan: formal, items: allOk });
+    ok("正式で全部が合でも、終わっていない回は、判定を持たない（全体も状態ごとも null）", !s.formal && s.complete && s.overall === null && s.bySize.every((b) => b.verdict === null) && s.total.合 === 71 && /控えに確定できていない/.test(t4), JSON.stringify(s.bySize) + "\n" + t4);
+    const p = summarize({ kind: "部分", ended: true, sizes: sizesOf("無し"), plan: part, items: pi });
+    ok("部分試験も、判定を持たない", p.overall === null && p.bySize.every((b) => b.verdict === null));
+  }
   ok("正式で全部が合なら、全体も状態ごとも合格", /全体 合格/.test(reportOf({ kind: "正式", ended: true, sizes: sizesOf(null), plan: formal, items: allOk })));
 }
 ok("名前: 経路の5項目は §11.2 の番号どおり", STEPS.map((s) => s[0]).join("") === "12345");

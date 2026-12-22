@@ -2,6 +2,8 @@
 //   作業ツリーの web/ は変えない（一時フォルダに組み立てる）。sw.js は配らない（確認の間に古い中身を掴ませない）。
 //   開くのは Mac の手元（127.0.0.1）だけ。起こすたびに空いている番号を選ぶ（番号が違えば配信元が違う＝記憶域が空で始まる）。
 //   確認は1つの配信元で1回だけ。やり直すときは、止めて起こし直し、新しい番号で開く。
+//   歩く操作の繰り返しのページ（walk.html）は、確認のページと同じ配信には載せない。試験の道具が start({ walk: true }) で起こす
+//   使い捨ての配信にだけ載り、その配信には確認のページを載せない（鍵も控えも見ずに記憶域へ書くページなので、入口を分ける）。
 // 実行: node tools/capacity/serve.mjs   （確認が終わったら Ctrl+C で止める）
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
@@ -13,16 +15,16 @@ import { extname, join, normalize } from "node:path";
 const ROOT = decodeURIComponent(new URL("../..", import.meta.url).pathname);
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".webmanifest": "application/manifest+json", ".png": "image/png" };
 
-export async function start() {
+export async function start({ walk = false } = {}) {
   const TMP = mkdtempSync(join(tmpdir(), "capacity-"));
   const esbuild = join(ROOT, "node_modules", ".bin", "esbuild");
   const bundle = (entry, out) => execFileSync(esbuild, [entry, "--bundle", "--format=esm", "--charset=utf8", `--outfile=${out}`, "--log-level=error"], { cwd: ROOT });
   cpSync(join(ROOT, "web"), join(TMP, "new"), { recursive: true });
   bundle("src/web/main.ts", join(TMP, "new", "app.js"));
   mkdirSync(join(TMP, "capacity"));
-  for (const f of ["index.html", "walk.html"]) cpSync(join(ROOT, "tools", "capacity", f), join(TMP, "capacity", f));
-  bundle("tools/capacity/page.ts", join(TMP, "capacity", "page.js"));
-  bundle("tools/capacity/walk.ts", join(TMP, "capacity", "walk.js"));
+  const [html, src] = walk ? ["walk.html", "walk"] : ["index.html", "page"]; // どちらか一方だけ
+  cpSync(join(ROOT, "tools", "capacity", html), join(TMP, "capacity", html));
+  bundle(`tools/capacity/${src}.ts`, join(TMP, "capacity", `${src}.js`));
   const server = createServer(async (req, res) => {
     const m = /^\/(new|capacity)\/([^?]*)/.exec(req.url || "");
     try {
