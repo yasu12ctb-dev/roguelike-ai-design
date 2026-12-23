@@ -5,7 +5,7 @@
 // 実行: PW_CHROMIUM=<chromium> node --experimental-strip-types --no-warnings tools/capacity/e2e-capacity.mjs [--only A,P2]
 import { chromium } from "playwright";
 import { start } from "./serve.mjs";
-import { abortPut, deadDiveRight, deadTownKeys, deadWaitKey, dropDoorAt, noLocks, noWrites, pinClock, refuseDiveAfterWait, refuseStartAtMid, safariQuota } from "./e2e-lib.mjs";
+import { abortPut, deadDiveRight, deadWaitKey, dropDoorAt, noLocks, noWrites, pinClock, refuseDiveAfterWait, refuseStartAtMid, safariQuota, townKeys } from "./e2e-lib.mjs";
 import { REOPEN, START, STEPS, nameOf, planOf, probeName, sizesOf, tagOf } from "./plan.ts";
 import { KEYS, decodeDive, encodeDive, encodeWorld, openWorld } from "../../src/save-format.ts";
 
@@ -51,6 +51,36 @@ const marks = (s, re) => (s.items ?? []).filter((i) => re.test(i.name)).map((i) 
 const names = (s, mark) => (s.items ?? []).filter((i) => i.mark === mark).map((i) => `${i.name}${i.detail ? "（" + i.detail.slice(0, 160) + "）" : ""}`);
 const whole = (s, plan) => { const ns = (s.items ?? []).map((i) => i.name); return ns.length === plan.length && new Set(ns).size === ns.length && plan.every((n) => ns.includes(n)); };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** 歩けなかった理由の文から、道具が書いた「送ったキーの回数」「最後の14手」「閉じた窓の回数」「避けた升」を取り出す。 */
+const walkNote = (s) => { const m = /([^:：（]*)（送ったキー (\d+)回・最後の14手: (.*?)・閉じた窓 (\d+)回・避けた升 (.*?)・場面 /.exec(s); return m && { why: m[1].trim(), sent: +m[2], trace: m[3] === "なし" ? [] : m[3].split("／"), closed: +m[4], blocked: m[5] }; };
+const KEYMARK = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", y: "↖", u: "↗", b: "↙", n: "↘" };
+/** 1回の歩く操作について、道具が書いた回数（sent）・履歴（trace）を、その間に実際に送られたキー（seg）と突き合わせる。合わない点を返す（無ければ空）。
+ *  見るのは、回数／履歴の件数／履歴の升とキーが、実際の最後の14個と同じか／履歴の結果（着いた升・×）が、次の手の升とつながるか。 */
+const walkBad = (seg, n, tag = "") => {
+  const bad = [], real = seg.slice(-14).map((k) => `${k.at}${KEYMARK[k.key] ?? k.key}`), told = n.trace.map((e) => /^(\d+,\d+)(.)(.*)$/u.exec(e) ?? []);
+  if (seg.length !== n.sent) bad.push(`${tag}実際に送られたキー ${seg.length}個に対して、道具が書いた回数は ${n.sent}回`);
+  if (n.trace.length !== Math.min(14, n.sent)) bad.push(`${tag}送ったキー ${n.sent}回に対して、履歴が ${n.trace.length}件`);
+  if (!same(real, told.map((m) => `${m[1]}${m[2]}`))) bad.push(`${tag}履歴 ${n.trace.join(" ")} ／ 実際 ${real.join(" ")}`);
+  told.forEach((m, j) => { const next = told[j + 1]?.[1], to = m[3] === "×" ? m[1] : /^\d+,\d+$/.test(m[3]) ? m[3] : null; if (next && to && next !== to) bad.push(`${tag}履歴の ${j + 1}件目（${n.trace[j]}）の結果が、次の手の升（${next}）とつながらない`); });
+  return bad;
+};
+/** notes は、歩けなかった回の理由を、起きた順に並べたもの。歩けた回が混ざらないときにだけ使う（歩けた回の回数は、記録の行に出ない）。 */
+const walkMismatch = (notes, keys) => {
+  const bad = []; let at = 0;
+  notes.forEach((n, i) => { bad.push(...walkBad(keys.slice(at, at + n.sent), n, `${i + 1}回目: `)); at += n.sent; });
+  if (!notes.length) bad.push("歩けなかった回の理由が無い");
+  if (at !== keys.length) bad.push(`実際に送られたキー ${keys.length}個に対して、道具が書いた回数の合計は ${at}回`);
+  return bad;
+};
+const walkLines = (log) => log.split("\n").filter((l) => /街の扉: .*送ったキー/.test(l)).map(walkNote);
+/** 歩く操作の繰り返しのページ（確認のページと別の、使い捨ての配信）を1回通して、結果と、街で実際に送られたキーを返す。 */
+const walkRun = async (init, query) => {
+  const ws = await start({ walk: true });
+  const e = await browser.newContext({ viewport: { width: 480, height: 1500 }, serviceWorkers: "block" }); for (const [fn, arg] of init) await e.addInitScript(fn, arg);
+  const w = await e.newPage(); await w.goto(`${ws.url}walk.html?${query}`); await w.waitForFunction(() => ["done", "blocked", "error"].includes(window.__walk?.stage), null, { timeout: 300000 });
+  const r = await w.evaluate(() => ({ ...window.__walk, keys: window.__townKeys ?? [] }));
+  await e.close(); ws.close(); return r;
+};
 const want = (tag) => !ONLY || ONLY.some((o) => tag.startsWith(o));
 const section = async (tag, f) => { if (!want(tag)) return; const t0 = Date.now(); console.log(`── ${tag}`); try { await f(); } catch (e) { ok(`${tag}: 途中で止まった: ${e.message}`, false, e.stack?.split("\n").slice(1, 3).join(" ")); } console.log(`   （${Math.round((Date.now() - t0) / 1000)} 秒）`); };
 /** 釦を押して、閉じて開き直すところまで（?sizes=無し の部分試験）。 */
@@ -198,14 +228,31 @@ try {
 
   // ---------- P6・P8 操作が届かないことと、保存の失敗を分ける。経過を残す ----------
   await section("P6 街の扉まで歩けない", async () => {
-    const d = await device([[deadTownKeys]]); let p = await toReopen(d); const mid = await seen(p);
+    const d = await device([[townKeys, { pass: 0 }]]); let p = await toReopen(d); const mid = await seen(p), midKeys = await p.evaluate(() => window.__townKeys ?? []);
     ok("P8 扉の記録はあるのに着けないとき、イ の 4 は不能（否にしない）。3 は合", mk(mid, nameOf("無し", "イ", STEPS[2])) === "合" && mk(mid, nameOf("無し", "イ", STEPS[3])) === "不能" && names(mid, "否").length === 0, names(mid, "不能").join("\n   "));
     const why = mid.items.find((i) => i.name === nameOf("無し", "イ", STEPS[3]))?.detail ?? "";
     ok("P6 不能の理由に、最後の14手・場面・扉の記録の有無が入る", /最後の14手: /.test(why) && /場面 town/.test(why) && /扉の記録 有り/.test(why), why);
+    const told = walkNote(why), bad1 = walkMismatch(walkLines(mid.log), midKeys);
+    ok("P6 理由に書いた回数は、実際に送られたキーの数と同じ（効かない手が32回続いて止まる）。履歴は14件で、どれも効かなかった手（×）", told?.sent === 32 && told.trace.length === 14 && told.trace.every((e) => /^\d+,\d+[↑↓←→↖↗↙↘]×$/u.test(e)) && midKeys.length >= 32, `${why}\n   実際 ${midKeys.length}個`);
+    ok("P6 記録の行ごとに、回数と履歴（升とキー）が、実際に送られたキーと合う", bad1.length === 0 && walkLines(mid.log).some((n) => same(n, { ...told, why: n.why })), bad1.join("\n   "));
     p = await reopen(d, p); const s = await seen(p);
-    ok("P6 開き直したあとの表示に、閉じる前の歩く操作の経過が残っている", s.stage === "done" && (s.log.match(/街の扉: キーを16回送っても/g) ?? []).length >= 2 && s.log.indexOf("街の扉: キーを16回送っても") < s.log.indexOf(REOPEN), s.log.split("\n").filter((l) => /街の扉/.test(l)).join("\n   "));
+    ok("P6 開き直したあとの表示に、閉じる前の歩く操作の経過が残っている", s.stage === "done" && (s.log.match(/街の扉: キーを32回続けて送っても/g) ?? []).length >= 2 && s.log.indexOf("街の扉: キーを32回続けて送っても") < s.log.indexOf(REOPEN), s.log.split("\n").filter((l) => /街の扉/.test(l)).join("\n   "));
     ok("P8 開き直したあとのウも、着けなければ 2・3・4 が不能で、否は1つも出ない", marks(s, /^旧キー無し・ウ /) === "合不能不能不能合" && names(s, "否").length === 0 && mk(s, nameOf("無し", "イ", REOPEN)) === "合", marks(s, /^旧キー無し・ウ /) + " " + names(s, "否").join());
+    const sKeys = await p.evaluate(() => window.__townKeys ?? []), bad2 = walkMismatch(walkLines(s.log).slice(walkLines(mid.log).length), sKeys);
+    ok("P6 開き直したあとの歩く操作も、回数と履歴が、実際に送られたキーと合う", bad2.length === 0 && sKeys.length >= 32, bad2.join("\n   ") + `\n   実際 ${sKeys.length}個`);
     await d.close();
+  });
+  await section("P6-2 離れるための手と送り直しも、1手として数え、履歴に書く（始まりを固定して、キーを途中から届かなくする）", async () => {
+    // 始まりは P8-4 と同じ（自分は扉の隣・住人が扉の升）。道具は、まず扉から離れようとする。統合版の1回目の読み込みは支度なので、2回目から細工する
+    const q = `n=1&size=${encodeURIComponent("無し")}&at=${BESIDE}`, pin = [pinClock, { v: PIN, from: 2 }];
+    // 1手だけ届く: 1升離れたあと、効かない手が32回続いて止まる（33回）。1手も届かない: 周りの8升へ2回ずつ送って離れられず（16回）、待っても扉の字が出ない
+    for (const [tag, passN, total, why] of [["最初の1手だけ届く", 1, 33, /^キーを32回続けて送っても、升が変わらず窓も開かない$/], ["1手も届かない", 0, 16, /^扉の候補の升から離れられず、待っても、扉の字が出ない$/]]) {
+      const r = await walkRun([pin, [townKeys, { pass: passN, from: 2 }]], q), keys = r.keys.filter((k) => k.load >= 2), n = walkNote(r.fails?.[0]?.note ?? ""), bad = n ? walkMismatch([n], keys) : ["理由が無い"];
+      const at = keys[passN]?.at; // 届かなくなってからの、自分の升
+      ok(`P6-2 前提（${tag}）: 決めた升から始まり、扉の字は住人に隠れていて、着かなかった`, r.stage === "done" && same(r.starts, [BESIDE]) && r.hidden === 1 && r.stuck === 1 && r.ok === 0 && r.fails.length === 1 && keys[0]?.at === BESIDE, JSON.stringify(r).slice(0, 900));
+      ok(`P6-2 ${tag}: 理由に書いた回数は、実際に送られたキーの数と同じ（${total}回）で、止まった理由も合う`, !!n && n.sent === keys.length && n.sent === total && why.test(n.why), `${r.fails?.[0]?.note}\n   実際 ${keys.length}個`);
+      ok(`P6-2 ${tag}: 履歴は14件で、升とキーが、実際に送られた最後の14個と同じ。どれも効かなかった手（×）で、升は ${passN ? "1手進んだ先" : "始まりの升"}`, bad.length === 0 && !!n && n.trace.length === 14 && n.trace.every((e) => e.startsWith(at) && e.endsWith("×")) && (passN ? at !== BESIDE : at === BESIDE), bad.join("\n   ") + `\n   ${r.fails?.[0]?.note}`);
+    }
   });
   await section("P8-1 扉で街へ戻る操作が届かない", async () => {
     const d = await device([[deadDiveRight]]); let p = await toReopen(d); p = await reopen(d, p); const s = await seen(p);
@@ -229,13 +276,12 @@ try {
   await section("P8-4 自分が扉の隣に居て、住人が扉の升に立って始まる（固定試験）", async () => {
     // 隣に自分が居る間、扉の升の住人は動かない。始まりの記録（自分の升は BESIDE）と時計（PIN）の両方を試験の側で決めて、毎回この条件で始める。
     // 歩く操作の繰り返しのページは、確認のページと別の、使い捨ての配信にだけ載る（統合版の1回目の読み込みは支度なので、2回目から時計を固定する）
-    const ws = await start({ walk: true });
-    const e = await browser.newContext({ viewport: { width: 480, height: 1500 }, serviceWorkers: "block" }); await e.addInitScript(pinClock, { v: PIN, from: 2 });
-    const w = await e.newPage(); await w.goto(`${ws.url}walk.html?n=3&size=${encodeURIComponent("無し")}&at=${BESIDE}`); await w.waitForFunction(() => ["done", "blocked", "error"].includes(window.__walk?.stage), null, { timeout: 300000 });
-    const r = await w.evaluate(() => window.__walk);
+    const r = await walkRun([[pinClock, { v: PIN, from: 2 }], [townKeys]], `n=3&size=${encodeURIComponent("無し")}&at=${BESIDE}`);
     ok("P8-4 前提: 3回とも、同じ記録・決めた升（扉の隣）から始まり、扉の字は住人に隠れている（固定が外れていない）", r.stage === "done" && r.prints.length === 1 && same(r.starts, [BESIDE]) && r.hidden === 3 && r.stuck === 3, JSON.stringify(r));
     ok("P8-4 3回とも、離れて待てば扉へ着く", r.stage === "done" && r.ok === 3 && r.fails.length === 0, JSON.stringify(r));
-    await e.close(); ws.close();
+    // 統合版の読み込みは、1回目が支度、2〜4回目が歩く3回。着いた回も、離れるための手を含めて、回数と履歴が実際と合うこと
+    const bad = (r.walks ?? []).flatMap((w) => walkBad(r.keys.filter((k) => k.load === w.i + 1), w, `${w.i}回目: `));
+    ok("P6 着いた回も、送ったキーの回数と最後の14手（升・キー・結果）が、実際に送られたキーと合う（離れるための手を含む）", r.walks?.length === 3 && bad.length === 0 && r.walks.every((w) => w.sent >= 3 && w.trace.some((e) => /^\d+,\d+.\d+,\d+$/u.test(e)) && /窓「/.test(w.trace.at(-1))), bad.join("\n   ") + "\n   " + JSON.stringify(r.walks));
   });
   await section("P8-5 1手待つ操作が届かない", async () => {
     const d = await device([[deadWaitKey]]); let p = await toReopen(d); const mid = await seen(p); p = await reopen(d, p); const s = await seen(p);

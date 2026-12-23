@@ -46,8 +46,18 @@ export const refuseStartAtMid = () => {
   const set = Storage.prototype.setItem;
   Storage.prototype.setItem = function (k, v) { if (k === "sekitsui.world.v1" && this.getItem("sekitsui.dive.v0")?.length === 587509) throw new DOMException("The quota has been exceeded.", "QuotaExceededError"); return set.call(this, k, v); };
 };
-/** 街に居る間、統合版にキーが届かないようにする（街の扉まで歩けない）。 */
-export const deadTownKeys = () => { if (location.pathname.startsWith("/new/")) window.addEventListener("keydown", (e) => { if (window.__dbg?.().mode === "town") e.stopImmediatePropagation(); }, true); };
+/** 街に居る間に統合版へ送られたキーを、いちばん外の画面（top.__townKeys）に書きとめる（キー・そのときの自分の升・統合版の何回目の読み込みか）。
+ *  道具が書く「送ったキーの回数」「最後の14手」を、実際に送られたものと突き合わせるために使う。
+ *  pass が数なら、from 回目の読み込みから、街でのキーを最初の pass 個だけ通し、あとは届かないようにする（0 なら1つも届かない＝街の扉まで歩けない）。 */
+export const townKeys = ({ pass = null, from = 1 } = {}) => {
+  if (!location.pathname.startsWith("/new/")) return;
+  top.__gameLoads3 = (top.__gameLoads3 || 0) + 1; const load = top.__gameLoads3; let through = 0;
+  window.addEventListener("keydown", (e) => {
+    const g = window.__dbg?.(); if (g?.mode !== "town") return;
+    (top.__townKeys ||= []).push({ key: e.key, at: `${g.townPlayer.x},${g.townPlayer.y}`, load });
+    if (pass !== null && load >= from && ++through > pass) e.stopImmediatePropagation();
+  }, true);
+};
 /** 潜行の間、右へ進むキーが届かないようにする（帰還の扉へ着けない＝扉で街へ戻る操作が届かない）。 */
 export const deadDiveRight = () => { if (location.pathname.startsWith("/new/")) window.addEventListener("keydown", (e) => { if (e.key === "ArrowRight" && window.__hazTest?.state?.().mode === "dive") e.stopImmediatePropagation(); }, true); };
 /** 統合版の at 回目の読み込みの直前に、扉の記録を消し、世界を at−1 回目の読み込みのときの値（扉の印が無い）へ戻す。

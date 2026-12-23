@@ -43,6 +43,8 @@ async function main() {
   const beside = () => { const [x, y] = game.townAt(); return Math.abs(x - 28) + Math.abs(y - 30) <= 1; };
   const starts: string[] = [], prints: string[] = [];
   let ok = 0, hidden = 0, stuck = 0;
+  /** 着いた回の、送ったキーの回数と最後の14手（試験が、実際に送られたキーと突き合わせる）。 */
+  const walks: { i: number; sent: number; trace: string[] }[] = [];
   for (let i = 1; i <= n; i++) {
     out("running", { i, n, ok, fails: fails.length });
     const t0 = Date.now();
@@ -55,12 +57,12 @@ async function main() {
       const w = await game.walkToTownDoor();
       if ("fail" in w) fails.push({ i, note: `${w.fail}: ${w.note}` });
       else if (!w.door.includes(`深度${DEPTH}`)) fails.push({ i, note: `扉の行き先が違う: ${w.door.slice(0, 40)}` });
-      else ok++;
+      else { ok++; walks.push({ i, sent: w.sent, trace: w.trace }); }
       await game.dismiss();
     } catch (e) { fails.push({ i, note: `止まった: ${(e as Error).message}` }); }
     ms.push(Date.now() - t0);
   }
   await game.close();
-  out("done", { n, size, ok, hidden, stuck, starts: [...new Set(starts)], prints: [...new Set(prints)], fails, slowest: Math.max(0, ...ms), mean: Math.round(ms.reduce((a, b) => a + b, 0) / Math.max(1, ms.length)) });
+  out("done", { n, size, ok, hidden, stuck, starts: [...new Set(starts)], prints: [...new Set(prints)], fails, walks, slowest: Math.max(0, ...ms), mean: Math.round(ms.reduce((a, b) => a + b, 0) / Math.max(1, ms.length)) });
 }
 main().catch((e) => out("error", { why: e?.message ?? String(e) }));
