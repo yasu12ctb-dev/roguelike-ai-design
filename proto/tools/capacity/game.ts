@@ -12,8 +12,8 @@ export class Lost extends Error {}
 export class Unreached extends Error {}
 
 /** 街の扉まで歩いた結果。door＝扉の窓の見出しと本文（窓は開いたまま）。
- *  no-record＝記憶域に扉の記録か世界の印が無い（保存の結果）。unreached＝記録はあるのに着けない（操作が届かない）。 */
-/** 着いたとき: 扉の窓の文面と、送ったキーの回数・最後の14手。着かなかったとき: 理由（回数と履歴を含む）。 */
+ *  no-record＝記憶域に扉の記録か世界の印が無い（保存の結果）。unreached＝記録はあるのに着けない（操作が届かない）。
+ *  着いたとき: 扉の窓の文面と、送ったキーの回数・最後の14手。着かなかったとき: 理由（回数と履歴を含む）。 */
 export type Walk = { door: string; sent: number; trace: string[] } | { fail: "no-record" | "unreached"; note: string };
 
 type P = [number, number];
@@ -22,11 +22,18 @@ const DOOR_CANDS: P[] = [[28, 30], [28, 32], [27, 31], [29, 31], [27, 32], [29, 
 const DIRS: [number, number, string][] = [[0, -1, "ArrowUp"], [0, 1, "ArrowDown"], [-1, 0, "ArrowLeft"], [1, 0, "ArrowRight"], [-1, -1, "y"], [1, -1, "u"], [-1, 1, "b"], [1, 1, "n"]];
 const CODE: Record<string, string> = { ".": "Period", y: "KeyY", u: "KeyU", b: "KeyB", n: "KeyN" };
 const WALKABLE = ["floor", "noble", "ngate"];
-/** 街の扉まで歩く操作の「1手」は、道具がゲームへキーを1回送ること。効かなかったときの送り直しも、住人から離れるための手も、同じ1手。
- *  上限は、手数（WALK_SENDS）と時間（WALK_MS）。住人が退くのを待つ時間の上限は WAIT_DOOR_MS。 */
-const WALK_SENDS = 260, WALK_MS = 150_000, AWAY = 3, WAIT_DOOR_MS = 45_000;
-/** 効かない手（送っても升が変わらず、窓も開かない）が、この回数つづいたら、キーが効いていないと見て止める。 */
-const DEAD_SENDS = 32;
+/** 街の扉まで歩く操作の上限（設計書 §11.7 の 9「歩く操作の数え方と止まり方」）。
+ *  sends＝手数（送ったキーの全部。送り直しと、離れるための手を含む）／ms＝時間／dead＝続けて効かない手／
+ *  away＝離れるための手（達したら、止まらずに待ちへ移る）／wait＝扉の字が出るのを待つ時間。
+ *  値を変えられるのは、歩く操作の繰り返しのページ（walk.ts）だけ。確認のページ（page.ts）は渡さない。 */
+export type WalkLimits = { sends: number; ms: number; dead: number; away: number; wait: number };
+export const WALK_LIMITS: WalkLimits = { sends: 260, ms: 150_000, dead: 32, away: 80, wait: 45_000 };
+/** 扉の候補の全部から、この升数以上離れたら「離れた」。 */
+const AWAY = 3;
+/** 窓の釦を押す前の待ち（出たての 300ms は効かない）と、見届けの最長（キー・窓の釦）。 */
+const PRESS_WAIT = 340, WATCH_KEY = 600, WATCH_SHUT = 1500;
+/** 入力の直前に上限に達していたとき、入力せずに止まるための印（理由と、止まった所）。 */
+class Halt { why: string; where: string; constructor(why: string, where: string) { this.why = why; this.where = where; } }
 /** 履歴に書く、キーの印。 */
 const MARK: Record<string, string> = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", y: "↖", u: "↗", b: "↙", n: "↘" };
 
@@ -133,62 +140,92 @@ export function makeGame(frame: HTMLIFrameElement, say: (s: string) => void) {
 
   /** 街の慰霊碑の傍の扉まで歩く。扉の窓が開いたら、その見出しと本文を返す（窓は開いたまま）。
    *  扉の字が見えなくても、扉が無いと決めない。記憶域に扉の記録と世界の印があるのに見えないときは、
-   *  住人が扉の升に立っている（隣に自分が居る間は動かない）と見て、3升以上離れて、扉の字が出るのを待つ。 */
-  async function walkToTownDoor(): Promise<Walk> {
-    const trace: string[] = [], blocked = new Set<string>(), t0 = Date.now();
-    let sent = 0, dead = 0, closed = 0;
-    const noteOf = (why: string) => `${why}（送ったキー ${sent}回・最後の14手: ${trace.join("／") || "なし"}・閉じた窓 ${closed}回・避けた升 ${[...blocked].join(" ") || "なし"}・場面 ${view().st?.mode}・扉の記録 ${doorRecorded() ? "有り" : "無し"}）`;
-    const fail = (why: string): Walk => { const note = noteOf(why); say(`街の扉: ${note}`); return { fail: "unreached", note }; };
-    const spent = () => sent >= WALK_SENDS || Date.now() - t0 >= WALK_MS, stuck = () => dead >= DEAD_SENDS;
-    /** キーを1回送る＝1手。送り直しも、離れるための手も、ここだけを通る。履歴に「送る前の升・キー・結果（着いた升／開いた窓／×）」を1件書く。効いたら true。 */
+   *  住人が扉の升に立っている（隣に自分が居る間は動かない）と見て、3升以上離れて、扉の字が出るのを待つ。
+   *  「見る → 決める → 入力か待ちを1つ行う」の繰り返し。入力は、キーを送る（send）と、窓の釦を押す（shut）の2つだけ。 */
+  async function walkToTownDoor(lim: Partial<WalkLimits> = {}): Promise<Walk> {
+    const L: WalkLimits = { ...WALK_LIMITS, ...lim };
+    /** 歩く操作の時計。道具のページの、進められない時計（端末の時刻を変えても動かない）。時間の上限・待ち・入力の前の待ち・見届けの全部を、これで測る。 */
+    const now = () => performance.now();
+    const t0 = now(), left = () => L.ms - (now() - t0);
+    const pause = async (ms: number) => { const t = now(); await sleep(ms); while (now() - t < ms) await sleep(Math.max(1, ms - (now() - t))); };
+    const waitFor = async (cond: () => boolean, ms: number, every: number) => { for (const t = now(); now() - t < ms; await sleep(Math.max(1, Math.min(every, ms - (now() - t))))) { try { if (cond()) return true; } catch { /* 読み込みの途中 */ } } return false; };
+    const trace: string[] = [], blocked = new Set<string>();
+    let sent = 0, dead = 0, closed = 0, away = 0;
+    const noteOf = (why: string, where: string) => `${why}（送ったキー ${sent}回・最後の14手: ${trace.join("／") || "なし"}・閉じた窓 ${closed}回・避けた升 ${[...blocked].join(" ") || "なし"}・場面 ${view().st?.mode}・扉の記録 ${doorRecorded() ? "有り" : "無し"}${where ? `・止まった所 ${where}` : ""}）`;
+    const fail = (why: string, where = ""): Walk => { const note = noteOf(why, where); say(`街の扉: ${note}`); return { fail: "unreached", note }; };
+    const overTime = () => (left() <= 0 ? `${L.ms / 1000}秒かけても着かない` : null);
+    /** 上限（手数・時間・効かない手）のどれかに達していれば、その理由。 */
+    const over = () => (sent >= L.sends ? `${L.sends}手送っても着かない` : overTime() ?? (dead >= L.dead ? `キーを${L.dead}回続けて送っても、升が変わらず窓も開かない` : null));
+    /** キーを1回送る＝1手。歩く操作がキーを送るのは、ここだけ（送り直しも、離れるための手も通る）。送る直前に上限を見て、達していれば送らずに止まる。
+     *  履歴に「送る前の升・キー・結果（着いた升／開いた窓／×）」を1件書く。効いたら true。見届け（最長 WATCH_KEY）は、時間切れになっても最後まで行う。 */
     const send = async (name: string) => {
+      { const why = over(); if (why) throw new Halt(why, "キーを送る直前"); }
       const [x, y] = townAt(), eff = () => { const [nx, ny] = townAt(); return nx !== x || ny !== y || view().shown; };
       sent++;
-      const hit = (await stepUntil(name, eff)) || eff(), v = view();
+      key(name);
+      const hit = (await waitFor(eff, WATCH_KEY, 40)) || eff();
+      if (hit) await pause(60);
+      const v = view();
       trace.push(`${x},${y}${MARK[name] ?? name}${v.shown ? `窓「${v.head.replace(/\s+/g, " ").trim().slice(0, 14)}」` : hit ? townAt().join(",") : "×"}`); if (trace.length > 14) trace.shift();
       dead = hit ? 0 : dead + 1;
       return hit;
     };
-    /** 1升進む。効かなければ、もう一度だけ送る（これも1手）。それでも升が変わらなければ、その升を避ける。 */
-    const move = async (mv: { key: string; to: P }) => {
-      const [x, y] = townAt();
-      if (!(await send(mv.key)) && !spent() && !stuck()) await send(mv.key);
-      const [nx, ny] = townAt();
-      if (nx === x && ny === y && !doorSheet()) blocked.add(k(...mv.to));
+    /** 開いている窓を、最後の釦で閉じる。歩く操作が窓の釦を押すのは、ここだけ。入力の前の待ち（まだ何も入力していない）のあと、
+     *  押す直前に時間を見て、切れていれば押さずに止まる。手には数えず、押した回数だけ数える。見届け（最長 WATCH_SHUT）は最後まで行う。 */
+    const shut = async () => {
+      await pause(PRESS_WAIT);
+      const v = view(); if (!v.shown) return;
+      { const why = overTime(); if (why) throw new Halt(why, "窓の釦を押す直前"); }
+      closed++; click("#sheetButtons button", v.btns.length - 1);
+      await waitFor(() => !view().shown, WATCH_SHUT, 60);
     };
-    /** 窓を閉じる（手には数えず、回数だけ数える）。 */
-    const shut = async () => { closed++; await dismiss(); };
-    let waited: "" | "離れて" | "扉の候補の升から離れられず、" = "";
-    while (!spent() && !stuck()) {
-      const v = view();
-      if (v.shown) { if (doorSheet()) return { door: `${v.head} ${v.text}`, sent, trace: [...trace] }; await shut(); continue; }
-      if (v.st?.mode !== "town") return fail("街に居ない");
-      const door = doorOnScreen();
-      if (!door) {
-        if (!doorRecorded()) return { fail: "no-record", note: "記憶域に、扉の記録か世界の扉の印が無い" };
-        if (waited) return fail(`${waited}待っても、扉の字が出ない`);
-        // 住人が扉の升に居るかもしれない。候補の升の全部から AWAY 升以上離れて、扉の字が出るのを待つ
-        const far = (x: number, y: number) => DOOR_CANDS.every(([cx, cy]) => Math.max(Math.abs(cx - x), Math.abs(cy - y)) >= AWAY);
-        say(`街の扉: 扉の記録はあるのに、扉の字が見えない。離れて待つ（いま ${townAt().join(",")}）`);
-        while (!far(...townAt()) && !spent() && !stuck()) {
-          if (view().shown) { await shut(); continue; }
-          const mv = firstMove((x, y, walkable) => walkable && far(x, y), blocked);
-          if (!mv) { blocked.clear(); break; }
-          await move(mv);
+    /** 送ったのに動かなかった升（送る前の自分の升と、行き先）。同じ升へは、もう1手だけ送る。 */
+    let retry: { at: string; to: string } | null = null;
+    /** 1升ぶんの1手。効かなければ、次の周でもう1手だけ送る（1升につき1回まで）。それでも動かない升と、扉でない窓が開いた升は、避ける。 */
+    const moveOne = async (mv: { key: string; to: P }) => {
+      const at = k(...townAt()), to = k(...mv.to), again = retry !== null && retry.at === at && retry.to === to;
+      const hit = await send(mv.key);
+      if (k(...townAt()) !== at || doorSheet()) { retry = null; return; }
+      if (hit || again) { blocked.add(to); retry = null; } else retry = { at, to };
+    };
+    const far = (x: number, y: number) => DOOR_CANDS.every(([cx, cy]) => Math.max(Math.abs(cx - x), Math.abs(cy - y)) >= AWAY);
+    let waited: "" | "離れて" | "扉の候補の升から離れられず、" = "", leaving = false;
+    try {
+      for (;;) {
+        const v = view();
+        if (doorSheet()) return { door: `${v.head} ${v.text}`, sent, trace: [...trace] }; // 1. 着いたかを、上限より先に見る
+        { const why = over(); if (why) return fail(why, "周の初め"); } // 2. 上限に達していれば、新しい入力も待ちも始めない
+        if (v.shown) { await shut(); continue; } // 3. 扉でない窓
+        if (v.st?.mode !== "town") return fail("街に居ない"); // 4.
+        const door = doorOnScreen();
+        if (!door && !leaving) { // 5. 扉の字が見えない
+          if (!doorRecorded()) return { fail: "no-record", note: "記憶域に、扉の記録か世界の扉の印が無い" };
+          if (waited) return fail(`${waited}待っても、扉の字が出ない`);
+          // 住人が扉の升に居るかもしれない。候補の升の全部から AWAY 升以上離れて、扉の字が出るのを待つ
+          leaving = true;
+          say(`街の扉: 扉の記録はあるのに、扉の字が見えない。離れて待つ（いま ${townAt().join(",")}）`);
         }
-        if (spent() || stuck()) break;
-        if (view().shown) await shut();
-        waited = far(...townAt()) ? "離れて" : "扉の候補の升から離れられず、";
-        const shown = await until(() => !!doorOnScreen(), WAIT_DOOR_MS, 300);
-        say(`街の扉: ${shown ? "扉の字が出た" : "待っても扉の字が出ない"}（${waited === "離れて" ? "離れた升" : "離れられなかった。いまの升"} ${townAt().join(",")}）`);
-        blocked.clear();
-        continue;
+        if (leaving) {
+          if (!far(...townAt()) && away < L.away) { // 離れるための手（上限に達したら、止まらずに待ちへ移る）
+            const mv = firstMove((x, y, walkable) => walkable && far(x, y), blocked);
+            if (mv) { await moveOne(mv); away++; continue; }
+          }
+          // 離れるのをやめて、待つ。「離れた／離れられなかった」は、やめた理由ではなく、いまの升で書く
+          leaving = false; blocked.clear(); retry = null;
+          const isFar = far(...townAt()), waitMs = Math.min(L.wait, left());
+          waited = isFar ? "離れて" : "扉の候補の升から離れられず、";
+          const where = `${isFar ? "離れた升" : "離れられなかった。いまの升"} ${townAt().join(",")}`;
+          say(`街の扉: 扉の字が出るのを、${(waitMs / 1000).toFixed(1)}秒まで待つ（${where}）`);
+          const shown = await waitFor(() => !!doorOnScreen(), waitMs, 300);
+          say(`街の扉: ${shown ? "扉の字が出た" : "待っても扉の字が出ない"}（${where}）`);
+          continue;
+        }
+        if (!door) continue; // （ここには来ない。扉の字が見えないときは、上で離れるか、止まっている）
+        const mv = firstMove((x, y) => x === door[0] && y === door[1], blocked); // 6. 扉へ1升
+        if (!mv) { if (!blocked.size) return fail("扉までの道が無い"); blocked.clear(); retry = null; continue; }
+        await moveOne(mv);
       }
-      const mv = firstMove((x, y) => x === door[0] && y === door[1], blocked);
-      if (!mv) { if (!blocked.size) return fail("扉までの道が無い"); blocked.clear(); continue; }
-      await move(mv);
-    }
-    return fail(stuck() ? `キーを${DEAD_SENDS}回続けて送っても、升が変わらず窓も開かない` : `${WALK_SENDS}手か${WALK_MS / 1000}秒かけても着かない`);
+    } catch (e) { if (e instanceof Halt) return fail(e.why, e.where); throw e; }
   }
 
   return { open, close, view, click, press, dismiss, resume, step, stepSure, turnsSaved, turnsLive, waitTurn, doorToTown, walkToTownDoor, townAt, doorOnScreen, doorRecorded };

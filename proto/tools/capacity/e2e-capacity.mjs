@@ -5,7 +5,7 @@
 // 実行: PW_CHROMIUM=<chromium> node --experimental-strip-types --no-warnings tools/capacity/e2e-capacity.mjs [--only A,P2]
 import { chromium } from "playwright";
 import { start } from "./serve.mjs";
-import { abortPut, deadDiveRight, deadWaitKey, dropDoorAt, noLocks, noWrites, pinClock, refuseDiveAfterWait, refuseStartAtMid, safariQuota, townKeys } from "./e2e-lib.mjs";
+import { abortPut, deadDiveRight, deadWaitKey, dropDoorAt, jumpClock, noLocks, noWrites, pinClock, refuseDiveAfterWait, refuseStartAtMid, safariQuota, townKeys } from "./e2e-lib.mjs";
 import { REOPEN, START, STEPS, nameOf, planOf, probeName, sizesOf, tagOf } from "./plan.ts";
 import { KEYS, decodeDive, encodeDive, encodeWorld, openWorld } from "../../src/save-format.ts";
 
@@ -78,8 +78,16 @@ const walkRun = async (init, query) => {
   const ws = await start({ walk: true });
   const e = await browser.newContext({ viewport: { width: 480, height: 1500 }, serviceWorkers: "block" }); for (const [fn, arg] of init) await e.addInitScript(fn, arg);
   const w = await e.newPage(); await w.goto(`${ws.url}walk.html?${query}`); await w.waitForFunction(() => ["done", "blocked", "error"].includes(window.__walk?.stage), null, { timeout: 300000 });
-  const r = await w.evaluate(() => ({ ...window.__walk, keys: window.__townKeys ?? [] }));
+  const r = await w.evaluate(() => ({ ...window.__walk, keys: window.__townKeys ?? [], clicks: window.__sheetClicks ?? [], jumpAt: window.__jumpAt ?? null, log: document.querySelector("#log").textContent.split("\n").filter(Boolean) }));
   await e.close(); ws.close(); return r;
+};
+/** 歩く操作を1回だけ行った walkRun の結果から、その歩く操作の間（始めてから返るまで）に実際に送られたキーと押された窓の釦、理由、記録の行を取り出す。
+ *  歩く操作が返ったあとの後処理（残った窓を閉じる）は、時点で除く。 */
+const walkOne = (r) => {
+  const sp = r.spans?.[0] ?? { from: 0, to: 0 }, inSpan = (e) => e.load >= 2 && e.t >= sp.from && e.t <= sp.to;
+  const keys = (r.keys ?? []).filter(inSpan), clicks = (r.clicks ?? []).filter(inSpan), note = r.fails?.[0]?.note ?? "", n = walkNote(note);
+  return { keys, seq: keys.map((k) => `${k.at}${KEYMARK[k.key] ?? k.key}`), clicks, clicksAfterJump: r.jumpAt === null ? null : clicks.filter((c) => c.t > r.jumpAt).length, note, n, where: /・止まった所 ([^・）]+)）/.exec(note)?.[1] ?? "", took: sp.to - sp.from, w: r.walks?.[0] ?? null,
+    waitLine: (r.log ?? []).find((l) => /秒まで待つ/.test(l)) ?? "", waited: (r.log ?? []).filter((l) => /秒まで待つ|扉の字が出た|待っても扉の字が出ない/.test(l)) };
 };
 const want = (tag) => !ONLY || ONLY.some((o) => tag.startsWith(o));
 const section = async (tag, f) => { if (!want(tag)) return; const t0 = Date.now(); console.log(`── ${tag}`); try { await f(); } catch (e) { ok(`${tag}: 途中で止まった: ${e.message}`, false, e.stack?.split("\n").slice(1, 3).join(" ")); } console.log(`   （${Math.round((Date.now() - t0) / 1000)} 秒）`); };
@@ -253,6 +261,40 @@ try {
       ok(`P6-2 ${tag}: 理由に書いた回数は、実際に送られたキーの数と同じ（${total}回）で、止まった理由も合う`, !!n && n.sent === keys.length && n.sent === total && why.test(n.why), `${r.fails?.[0]?.note}\n   実際 ${keys.length}個`);
       ok(`P6-2 ${tag}: 履歴は14件で、升とキーが、実際に送られた最後の14個と同じ。どれも効かなかった手（×）で、升は ${passN ? "1手進んだ先" : "始まりの升"}`, bad.length === 0 && !!n && n.trace.length === 14 && n.trace.every((e) => e.startsWith(at) && e.endsWith("×")) && (passN ? at !== BESIDE : at === BESIDE), bad.join("\n   ") + `\n   ${r.fails?.[0]?.note}`);
     }
+  });
+  await section("P6-3 歩く操作の順序と上限（始まりを固定し、上限を短くして、同じ経路を通す）", async () => {
+    // 始まりは P8-4 と同じ（自分は扉の隣・住人が扉の升）。上限を変えないとき: 2手で離れ、待ち、扉の字が出たら4手で着く（4手目で、扉でない窓が開く）。計6手
+    const ROUTE = ["28,29↑", "28,28↑", "28,27↓", "28,28↓", "28,28↙", "27,29↘"], base = `n=1&size=${encodeURIComponent("無し")}&at=${BESIDE}`, pin = [pinClock, { v: PIN, from: 2 }];
+    const go = async (q = "", keys = {}, jump = null) => { const r = await walkRun([...(jump ? [[jumpClock, { from: 2, ...jump }]] : []), pin, [townKeys, { from: 2, ...keys }]], base + q); return { r, ...walkOne(r) }; };
+    const pre = (x) => x.r.stage === "done" && same(x.r.starts, [BESIDE]) && x.r.hidden === 1 && x.r.stuck === 1 && x.r.spans?.length === 1; // 固定が外れていない
+    const arrived = (x, sent) => pre(x) && x.r.ok === 1 && x.w?.sent === sent && x.keys.length === sent && walkBad(x.keys, x.w).length === 0;
+    const stopped = (x, sent, why, where) => pre(x) && x.r.ok === 0 && x.n?.sent === sent && x.keys.length === sent && x.n.why === why && x.where === where && walkBad(x.keys, x.n).length === 0;
+    const show = (x) => `${x.r.stage} 着いた ${x.r.ok}回 送られたキー ${x.keys.length}個（${x.seq.join(" ")}）釦 ${x.clicks.length}回 止まった所「${x.where}」 ${Math.round(x.took)}ms\n   ${x.note || JSON.stringify(x.w)}\n   ${(x.r.log ?? []).join("\n   ")}`;
+    // 同時に4本まで（1本ずつ別の配信元・別の画面）
+    const [a6, a5, i7, i6] = await Promise.all([go("&sends=6"), go("&sends=5"), go("&sends=7", { drop: [6] }), go("&sends=6", { drop: [6] })]);
+    ok("P6-3 ア 手数の上限が6手なら、固定の経路（2手で離れ、待ち、4手で着く。4手目で扉でない窓が開き、釦を押して閉じる）のとおりに、最後に許された6手目で着く", arrived(a6, 6) && same(a6.seq, ROUTE) && /^28,28↓窓「/.test(a6.w.trace[3]) && /^27,29↘窓「/.test(a6.w.trace[5]) && a6.clicks.length >= 1, show(a6));
+    ok("P6-3 ア 手数の上限を5手にすると不能。理由は「5手送っても着かない」で、実際に送られたキーは5個（6個目は送られない）", stopped(a5, 5, "5手送っても着かない", "周の初め") && same(a5.seq, ROUTE.slice(0, 5)), show(a5));
+    ok("P6-3 イ 6手目が1回だけ届かないとき、上限が7手なら、送り直しの7手目で着く", arrived(i7, 7) && same(i7.seq, [...ROUTE, ROUTE[5]]) && /^27,29↘×$/.test(i7.w.trace[5]), show(i7));
+    ok("P6-3 イ 同じとき、上限が6手なら不能で、実際に送られたキーは6個（送り直しは送られない）", stopped(i6, 6, "6手送っても着かない", "周の初め") && same(i6.seq, ROUTE), show(i6));
+    const [u6, u5, ku, ke] = await Promise.all([go("", {}, { key: 6 }), go("", {}, { key: 5 }), go("", {}, { key: 4, when: "press" }), go("", {}, { key: 1, wall: true })]);
+    ok("P6-3 ウ 6手目のキーが送られた瞬間に時計を200秒進めても、着く（時間切れより、着いたかが先）", arrived(u6, 6) && u6.r.jumpAt !== null, show(u6));
+    ok("P6-3 ウ 5手目で進めると不能。理由は時間で、止まった所は「周の初め」。実際に送られたキーは5個で、進めたあとに窓の釦も押されない（押された釦の回数は、理由に書いた「閉じた窓」の回数と同じ）", stopped(u5, 5, "150秒かけても着かない", "周の初め") && same(u5.seq, ROUTE.slice(0, 5)) && u5.clicks.length >= 1 && u5.clicks.length === u5.n.closed && u5.clicksAfterJump === 0, show(u5));
+    ok("P6-3 ク 窓の釦を押す前の待ちの間に時間切れになると、釦を押さずに止まる。止まった所は「窓の釦を押す直前」。歩く操作が返るまでに、釦は1度も押されず、5個目のキーも送られない", stopped(ku, 4, "150秒かけても着かない", "窓の釦を押す直前") && same(ku.seq, ROUTE.slice(0, 4)) && ku.clicks.length === 0 && ku.r.jumpAt !== null && ku.n.closed === 0, show(ku));
+    ok("P6-3 ク 歩く操作が返ったあとの後処理（残った窓を閉じる）は、歩く操作の入力に数えていない（後処理の釦は、返ったあとに1回だけ押されている）", ku.r.clicks.filter((c) => c.load >= 2 && c.t > ku.r.spans[0].to).length === 1, JSON.stringify([ku.r.clicks, ku.r.spans]));
+    ok("P6-3 ケ 道具のページの壁時計（Date.now）だけを200秒進めても、時間切れにならず、着く", arrived(ke, 6) && ke.r.jumpAt !== null, show(ke));
+    const [e12, o16, k1, k2] = await Promise.all([go("&ms=12000", { pass: 0 }), go("", { pass: 0 }, { key: 16 }), go("&away=1"), go("&away=2")]);
+    const told = Number(/、([\d.]+)秒まで待つ/.exec(e12.waitLine)?.[1] ?? NaN);
+    ok("P6-3 エ キーが1つも届かず、時間の上限が12秒のとき、16手のあと、残り時間だけ待って止まる（始めてから返るまで12秒以上・14秒未満）。記録の行に、待つことにした秒数が出る", stopped(e12, 16, "12秒かけても着かない", "周の初め") && e12.took >= 12000 && e12.took < 14000 && told > 0 && told < 12 && /離れられなかった。いまの升 28,29/.test(e12.waitLine) && e12.waited.length === 2, show(e12));
+    ok("P6-3 オ キーが1つも届かず、16手目で時計を進めると、待たずに止まる（記録に、待った行が無い）", stopped(o16, 16, "150秒かけても着かない", "周の初め") && o16.waited.length === 0, show(o16));
+    ok("P6-3 カ 離れるための手の上限が1手なら、1手で離れるのをやめて待ちへ移る（2手目の離れる手を送らない）。記録は「離れられなかった。いまの升 28,28」で、不能にせず、そのあと着く", pre(k1) && k1.r.ok === 1 && k1.seq[0] === ROUTE[0] && k1.seq[1] !== ROUTE[1] && /離れられなかった。いまの升 28,28/.test(k1.waitLine) && !k1.waited.some((l) => /離れた升/.test(l)) && walkBad(k1.keys, k1.w).length === 0, show(k1));
+    ok("P6-3 カ 上限が2手なら、2手目で離れきり、記録は「離れた升 28,27」（「離れられなかった」と書かない）。3手目の離れる手を送らず、着く", arrived(k2, 6) && same(k2.seq, ROUTE) && /離れた升 28,27/.test(k2.waitLine) && !k2.waited.some((l) => /離れられなかった/.test(l)), show(k2));
+  });
+  await section("P6-4 確認のページは、URL に書かれた歩く操作の上限を読まない", async () => {
+    // P8-3 と同じ固定（住人が扉の升に立って始まる。離れて待つので、1手では着けない）。URL に「手数の上限は1手」と書く
+    const d = await device([[pinClock, { v: PIN }]]); const p = await toReopen(d, Q("無し") + "&sends=1"); const mid = await seen(p);
+    ok("P6-4 前提: 扉の字が住人に隠れて始まり、離れて待った（固定が外れていない。1手では着けない経路）", /街の扉: 扉の記録はあるのに、扉の字が見えない。離れて待つ/.test(mid.log) && /街の扉: 扉の字が出た/.test(mid.log), mid.log.split("\n").filter((l) => /街の扉/.test(l)).join("\n   ") || "歩く操作の記録が無い");
+    ok("P6-4 キ URL の上限は無視され、イ の 4 は合（無視していなければ、1手で止まって不能になる）", mk(mid, nameOf("無し", "イ", STEPS[3])) === "合" && !/1手送っても着かない/.test(mid.log), names(mid, "不能").join("\n   "));
+    await d.close();
   });
   await section("P8-1 扉で街へ戻る操作が届かない", async () => {
     const d = await device([[deadDiveRight]]); let p = await toReopen(d); p = await reopen(d, p); const s = await seen(p);

@@ -46,16 +46,41 @@ export const refuseStartAtMid = () => {
   const set = Storage.prototype.setItem;
   Storage.prototype.setItem = function (k, v) { if (k === "sekitsui.world.v1" && this.getItem("sekitsui.dive.v0")?.length === 587509) throw new DOMException("The quota has been exceeded.", "QuotaExceededError"); return set.call(this, k, v); };
 };
-/** 街に居る間に統合版へ送られたキーを、いちばん外の画面（top.__townKeys）に書きとめる（キー・そのときの自分の升・統合版の何回目の読み込みか）。
+/** 街に居る間に統合版へ送られたキーを、いちばん外の画面（top.__townKeys）に書きとめる（キー・そのときの自分の升・統合版の何回目の読み込みか・時点）。
+ *  街に居る間に押された窓の釦も、top.__sheetClicks に書きとめる。時点は、いちばん外の画面の performance.now()。
  *  道具が書く「送ったキーの回数」「最後の14手」を、実際に送られたものと突き合わせるために使う。
- *  pass が数なら、from 回目の読み込みから、街でのキーを最初の pass 個だけ通し、あとは届かないようにする（0 なら1つも届かない＝街の扉まで歩けない）。 */
-export const townKeys = ({ pass = null, from = 1 } = {}) => {
+ *  pass が数なら、from 回目の読み込みから、街でのキーを最初の pass 個だけ通し、あとは届かないようにする（0 なら1つも届かない＝街の扉まで歩けない）。
+ *  drop は、from 回目以降の読み込みごとに、街で何個目のキーを届かなくするか（例: [6] なら6個目だけ）。 */
+export const townKeys = ({ pass = null, from = 1, drop = [] } = {}) => {
   if (!location.pathname.startsWith("/new/")) return;
-  top.__gameLoads3 = (top.__gameLoads3 || 0) + 1; const load = top.__gameLoads3; let through = 0;
+  top.__gameLoads3 = (top.__gameLoads3 || 0) + 1; const load = top.__gameLoads3; let through = 0, nth = 0;
   window.addEventListener("keydown", (e) => {
     const g = window.__dbg?.(); if (g?.mode !== "town") return;
-    (top.__townKeys ||= []).push({ key: e.key, at: `${g.townPlayer.x},${g.townPlayer.y}`, load });
-    if (pass !== null && load >= from && ++through > pass) e.stopImmediatePropagation();
+    (top.__townKeys ||= []).push({ key: e.key, at: `${g.townPlayer.x},${g.townPlayer.y}`, load, t: top.performance.now() });
+    if (load < from) return;
+    nth++;
+    if ((pass !== null && ++through > pass) || drop.includes(nth)) e.stopImmediatePropagation();
+  }, true);
+  document.addEventListener("click", (e) => { if (e.target?.closest?.("#sheetButtons button") && window.__dbg?.()?.mode === "town") (top.__sheetClicks ||= []).push({ load, t: top.performance.now() }); }, true);
+};
+/** 歩く操作の時計を、試験の側から進める。道具のページの performance.now() に by ミリ秒を足す（wall なら、道具のページの Date.now() のほうだけに足す）。
+ *  進めるのは、統合版の from 回目以降の読み込みで、街で key 個目のキーが送られた瞬間（when: "key"）か、
+ *  そのあと道具のページが最初に 340ms の待ち（窓の釦を押す前の待ち）を始めた瞬間（when: "press"）。進めた時点を __jumpAt に書きとめる。
+ *  townKeys より前に差し込む（townKeys がキーを届かなくすると、あとから登録した聞き手は呼ばれない）。 */
+export const jumpClock = ({ key, from = 1, when = "key", wall = false, by = 200_000 }) => {
+  if (location.pathname.startsWith("/capacity/")) {
+    const skew = () => window.__skew || 0;
+    if (wall) { const real = Date.now; Date.now = () => real() + skew(); }
+    else { const real = performance.now.bind(performance); performance.now = () => real() + skew(); }
+    const st = window.setTimeout;
+    window.setTimeout = (f, d, ...a) => { if (window.__armed && d === 340) { window.__armed = false; window.__jumpAt = performance.now(); window.__skew = by; } return st.call(window, f, d, ...a); };
+    return;
+  }
+  if (!location.pathname.startsWith("/new/")) return;
+  top.__gameLoads4 = (top.__gameLoads4 || 0) + 1; const load = top.__gameLoads4; let n = 0;
+  window.addEventListener("keydown", () => {
+    if (load < from || window.__dbg?.()?.mode !== "town" || ++n !== key) return;
+    if (when === "key") { top.__jumpAt = top.performance.now(); top.__skew = by; } else top.__armed = true;
   }, true);
 };
 /** 潜行の間、右へ進むキーが届かないようにする（帰還の扉へ着けない＝扉で街へ戻る操作が届かない）。 */

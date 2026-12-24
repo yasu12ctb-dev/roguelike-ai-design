@@ -24,7 +24,7 @@ async function one(tag) {
   await ctx.close(); srv.close();
   console.log(`${tag}: ${r.stage}  ${r.ok ?? 0}/${r.n ?? N} 回着いた（旧キー ${r.size}・始まりの升 ${(r.starts ?? []).join(" ") || "—"}・始まりの記録 ${(r.prints ?? []).length} 通り・扉の字が見えずに始まった回 ${r.hidden ?? 0}、うち自分が扉の隣に居た回 ${r.stuck ?? 0}・1回の平均 ${r.mean}ms・最長 ${r.slowest}ms）${r.why ? "  " + r.why : ""}`);
   for (const f of r.fails ?? []) console.log(`  ${f.i}回目: ${f.note}`);
-  const waits = notes.filter((l) => /離れて待つ|扉の字が出た|待っても/.test(l)); if (waits.length) console.log(`  離れて待った記録 ${waits.length} 行（例: ${waits.slice(0, 2).join(" ／ ")}）`);
+  const waits = notes.filter((l) => /離れて待つ|秒まで待つ|扉の字が出た|待っても/.test(l)); if (waits.length) console.log(`  離れて待った記録 ${waits.length} 行（例: ${waits.slice(0, 2).join(" ／ ")}）`);
   for (const e of errors.slice(0, 3)) console.log("  ページの例外: " + e);
   return r.stage === "done" && r.ok === r.n;
 }
