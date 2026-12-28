@@ -34,13 +34,11 @@ export function expectedChests(depth: number): number {
   return baseChests(w, h, depth) + 0.5;
 }
 
-/** 秘宝を1点（鑑定済み）。武器と防具は深いほど +N が伸びる（深度20で+1・34で+2・48で+3）。 */
+/** 秘宝を1点（鑑定済み。名品の枠へ載せて未鑑定で出すのは 2c）。武器と防具は深いほど +N が伸びる（深度20で+1・34で+2・48で+3）。 */
 export function rollArtifact(depth: number, rng: Rng): Item | null {
   const names = artifactBaseNames();
   if (!names.length) return null;
-  const it = forgeItem(names[Math.floor(rng.next() * names.length)], null, 1 + Math.min(2, Math.floor((depth - ARTIFACT_MIN_DEPTH) / 14)));
-  if (it) it.unidentified = false;
-  return it;
+  return forgeItem(names[Math.floor(rng.next() * names.length)], null, 1 + Math.min(2, Math.floor((depth - ARTIFACT_MIN_DEPTH) / 14))); // forgeItem は鑑定済みで返す。遺物の強化は 0 になる（G2）
 }
 
 /** 通常敵の討伐で落ちる武具。階の生成時に置かれた個体（native）だけが落とす＝後から湧いた敵は、印が無いので落とさない。 */

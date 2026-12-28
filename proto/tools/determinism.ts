@@ -7,6 +7,8 @@ import { makeRng } from "../src/rng.ts";
 import { genFloor, planMonsters, resolveMonsters, mapIdx } from "../src/dungeon.ts";
 import { newWorld, createCharacter, fossilizeCurrent, advanceArcs, intervene, recordRediscovery } from "../src/world.ts";
 import { SELECTABLE_DIFFICULTIES } from "../src/difficulty.ts";
+import { rollItem, rollItemOfSlot } from "../src/items.ts";
+import { rollBossGear, rollChest, rollKillGear } from "../src/loot.ts";
 import type { World, Lineage } from "../src/types.ts";
 
 let FAIL = 0, CHECKS = 0;
@@ -99,7 +101,29 @@ for (let s = 1; s <= 40; s++) {
   }
 }
 
+// 5. 品の抽選（段階2の 2a・G9）：同 seed で、品の中身（基・銘・強化・未鑑定・伏せた名前）と、落ちるかどうか（loot.ts）が完全一致
+//    品の id（it_xx）は items.ts のプロセス・グローバルな連番＝seed 非依存。canon が出現順の安定キーへ写す（world.ts の newId と同じ扱い）。
+function runLoot(seed: number) {
+  const rng = makeRng(seed), out: unknown[] = [], trail = { floors: 0 };
+  for (const depth of [1, 4, 9, 15, 26, 38, 50]) {
+    for (let i = 0; i < 12; i++) out.push(rollItem(depth, rng), rollItem(depth, rng, { boss: true }), rollItem(depth, rng, { boss: true, affixed: true }));
+    out.push(rollItemOfSlot(depth, rng, "weapon"), rollItemOfSlot(depth, rng, "armor"));
+    for (let i = 0; i < 12; i++) {
+      out.push(rollKillGear({ depth, spawned: 6 }, { native: true }, rng, trail), trail.floors);
+      for (const boss of ["area", "gate", "elite"] as const) out.push(rollBossGear(depth, boss, rng, trail));
+      out.push(rollChest<string, string>(depth, rng, trail, { keepsake: () => "k", story: () => "s" }), trail.floors);
+      trail.floors++;
+    }
+  }
+  return out;
+}
+for (let s = 1; s <= 120; s++) eq(runLoot(s * 31 + 5), runLoot(s * 31 + 5), `loot s${s}: 品の抽選が一致しない`);
+{ // 検査そのものの確かめ：seed が違えば結果も違う（何も比べていない、を防ぐ）
+  CHECKS++;
+  if (canon(runLoot(36)) === canon(runLoot(67))) { FAIL++; problems.push("loot: seed が違っても同じ結果＝抽選が乱数を使っていない"); }
+}
+
 console.log(`=== determinism 完了：${CHECKS} checks / ${FAIL} fail ===`);
 for (const p of problems) console.log("  ❌ " + p);
-if (FAIL === 0) console.log("  ✅ engine は完全決定論（同 seed→同結果・rng/genFloor/戦闘/多世代）");
+if (FAIL === 0) console.log("  ✅ engine は完全決定論（同 seed→同結果・rng/genFloor/戦闘/多世代/品の抽選）");
 process.exit(FAIL > 0 ? 1 : 0);
