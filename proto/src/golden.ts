@@ -8,7 +8,8 @@ import { makeRng } from "./rng.ts";
 import { newWorld, createCharacter, fossilizeCurrent, advanceArcs } from "./world.ts";
 import { genFloor, planMonsters, resolveMonsters } from "./dungeon.ts";
 import { xpToNext, xpForKill, maxHp } from "./progression.ts";
-import { rollItem, itemValue, dropTableNames } from "./items.ts";
+import { rollItem, visibleValue, dropTableNames, affixTableRows } from "./items.ts";
+import { rollBossGear, rollChest, rollKillGear, type GearTrail } from "./loot.ts";
 import { SPELLS, warpDamage } from "./spells.ts";
 import { depthBand, exposureGain } from "./variation.ts";
 import type { Character } from "./types.ts";
@@ -110,10 +111,10 @@ function gMonsterAI(): string {
   return r.hash();
 }
 
-/** ⑤ アイテム抽選：基名×slot×enchant×価値（整数）を固定 seed で。
- *  基名（baseName）は v0.175.0 で追加＝それ以前は (slot, enchant, 価値) しか見ておらず、ドロップ表そのものの
- *  差し替え（minDepth 変更・解禁ゲート変更）を指紋が検出できなかった（#412 で D3〜D7 の薙ぎ出現を 29.7%→0% に
- *  変えても items 指紋は byte 不変だった）。Swift 移植が同 seed で同じ「基」を引くことまで照合する。 */
+/** ⑤ アイテム抽選：基名×slot×銘のキー×enchant×未鑑定×名品の id×価値（整数）を固定 seed で。
+ *  段階2の 2a で作り直した（docs/stage-2-items-design.md §9.7）＝銘が数字から挙動へ変わり、未鑑定で出るのは銘つきだけになった。
+ *  (a) 抽選した品ごとの基・銘・強化・未鑑定・名品 (b) 銘の表（キー・名・類・対象・出はじめ・重み・深蝕）(c) ドロップ表そのもの。
+ *  (c) が要る理由＝抽選の標本だけでは minDepth の変更を取り逃がす（v0.175.0 の実測）。名品の表は 2c で足す。 */
 function gItems(): string {
   const r = new Rec();
   for (const seed of [20260612, 5]) {
@@ -121,14 +122,40 @@ function gItems(): string {
     for (const depth of [1, 12, 28, 44]) {
       for (let i = 0; i < 8; i++) {
         const it = rollItem(depth, rng, i % 5 === 0 ? { boss: true } : {});
-        r.add(it.baseName ?? it.name, it.slot, it.enchant ?? 0, Math.round(itemValue(it)));
+        r.add(it.baseName, it.slot, it.affix ?? "-", it.enchant ?? 0, it.unidentified ? 1 : 0, it.unique ?? "-", Math.round(visibleValue(it)));
       }
+      const odd = rollItem(depth, rng, { boss: true, affixed: true }); // 奇物堂の棚（必ず銘つき）
+      r.add("odd", odd.baseName, odd.affix ?? "-", odd.enchant ?? 0, odd.unidentified ? 1 : 0);
     }
   }
-  // ドロップ表そのもの（深度×経路で候補になる基名）。抽選の標本だけでは minDepth の変更を取り逃がす
-  // （実測＝薙鎌の minDepth を 8↔3 で振っても64回の標本では指紋が動かなかった）ので、表を直に固定する。
+  for (const row of affixTableRows()) r.add(row);
   for (let depth = 1; depth <= 50; depth++) {
     r.add(depth, dropTableNames(depth).join(","), dropTableNames(depth, { boss: true }).join(","));
+  }
+  return r.hash();
+}
+
+/** ⑤' 量の抽選（loot.ts）：討伐・宝箱・主と関所と中ボスが、何を落とすか（出たか・基と銘と強化）を固定 seed で。
+ *  2a で新設（設計書 §9.7）。items は品の中身、こちらは「落ちるかどうか」まで含めた量の式を固定する。 */
+function gLoot(): string {
+  const r = new Rec();
+  const gear = (it: { baseName: string; affix?: string; enchant?: number; unidentified?: boolean } | null) =>
+    it ? [it.baseName, it.affix ?? "-", it.enchant ?? 0, it.unidentified ? 1 : 0].join("/") : "-";
+  for (const seed of [20260612, 5]) {
+    const rng = makeRng(seed >>> 0);
+    for (const depth of [1, 7, 12, 24, 33, 47]) {
+      const trail: GearTrail = { floors: 0 };
+      for (let i = 0; i < 12; i++) r.add("K", depth, gear(rollKillGear({ depth, spawned: 12 }, { native: true }, rng, trail)), trail.floors);
+      for (const boss of ["area", "gate", "elite"] as const) {
+        const got = rollBossGear(depth, boss, rng, trail);
+        r.add("B", depth, boss, gear(got.gear), gear(got.artifact));
+      }
+      for (let i = 0; i < 12; i++) {
+        trail.floors = i % 6 === 5 ? 3 : 0; // 空振りの救済（武具の無い階が続いた）も踏む
+        const c = rollChest<string, string>(depth, rng, trail, { keepsake: () => (i % 3 ? "k" : null), story: () => (i % 4 ? "s" : null) });
+        r.add("C", depth, c.kind, c.kind === "gear" || c.kind === "artifact" ? gear(c.item) : c.kind === "gold" ? c.gold : "-", trail.floors);
+      }
+    }
   }
   return r.hash();
 }
@@ -165,14 +192,14 @@ function gVariation(): string {
 
 const SCENARIOS: Record<string, () => string> = {
   rng: gRng, progression: gProgression, genFloor: gGenFloor, segments: gSegments,
-  monsterAI: gMonsterAI, items: gItems, worldLifecycle: gWorldLifecycle,
+  monsterAI: gMonsterAI, items: gItems, loot: gLoot, worldLifecycle: gWorldLifecycle,
   spells: gSpells, variation: gVariation,
 };
 
 // checked-in 期待値（--print で再生成して貼り替え）。Swift 移植はこの値を再現すべき正解データ。
 const EXPECTED: Record<string, string> = {
   rng: "05bda7cc", progression: "cfe0c82f", genFloor: "e44517c3", segments: "5a25e979",
-  monsterAI: "bb245059", items: "92e07f67", worldLifecycle: "741659d6",
+  monsterAI: "bb245059", items: "b8da7bd6", loot: "04841915", worldLifecycle: "741659d6",
   spells: "19f291e8", variation: "54d9a151",
 };
 // 注：worldLifecycle は 4-14 初期シード化石 2→12 体で更新（純エンジンの決定論変化＝意図的）。
@@ -191,6 +218,11 @@ const EXPECTED: Record<string, string> = {
 //     (b) が要る理由＝実測で、薙鎌の minDepth を 8↔3 に振っても 64 回の抽選標本では指紋が動かなかった。標本だけでは minDepth 変更を取り逃がす＝Swift 移植がドロップ表を取り違えても気づけない。
 // 注：genFloor＋monsterAI は 四本柱の大幅改修・段階1の 1b（主を10階ごと・5階目に関所・寸法を深度24で頭打ち）で再生成（2511c84a→e44517c3／b70559dc→bb245059）＝対象の深度も主と関所の階を避けて入れ替えた。
 //     segments は新設（主・関所・奉献の深度50を固定）。他7指紋は byte 一致。深度1〜24 のうち主と関所の増減に関わらない階は、盤面そのものが変更前と同一（実測）。
+// 注：items は 四本柱の大幅改修・段階2の 2a（銘を数字から挙動へ・落ちる武器と防具は必ず銘か強化・未鑑定は銘つきだけ・武具屋は無銘の基だけ）で作り直した（92e07f67→3a9f1c05）＝§10 の案 M でユーザー承認済み。
+//     指紋の母集合も広げた＝抽選した品ごとの銘のキー・未鑑定・名品の id・奇物堂の棚の抽選／銘の表（キー・名・類・対象・出はじめ・重み・深蝕）。ドロップ表（基名列）は段階1から不変（基の表は変えていない）。
+//     loot は新設（04841915）＝討伐・宝箱・主と関所と中ボスの量の抽選（出たか・基と銘と強化）。他8指紋は byte 一致。
+//     items は 2a の初回の実装検収の修正でもう一度動いた（3a9f1c05→b8da7bd6）＝未鑑定の品の評価に 0.7 倍の買い叩きを戻した（奇物堂で買って売ると得をする穴の是正）。
+//     差は未鑑定の品の評価の列だけ＝倍率を 1 にすると 3a9f1c05 に戻る（実測）。loot と他8指紋は byte 一致。
 
 const printMode = process.argv.includes("--print");
 let fail = 0;

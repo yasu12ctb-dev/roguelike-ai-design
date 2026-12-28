@@ -92,7 +92,7 @@ export const SEAL_LABEL: Record<SealKey, string> = {
 /** ステ4種（4-11F②）。体=最大HP / 力=近接ダメージ / 理=深蝕魔法の素養(③) / 心=深蝕耐性 */
 export interface Stats { body: number; power: number; reason: number; heart: number; }
 
-/** 装備（4-11F④・4-11E）。武器=攻撃+ / 防具=被ダメ- / 遺物=パッシブ。異物=未鑑定。 */
+/** 装備（4-11F④・4-11E）。武器=攻撃+ / 防具=被ダメ- / 遺物=パッシブ。未鑑定で出るのは銘つきと名品だけ（段階2）。 */
 export type ItemSlot = "weapon" | "armor" | "relic" | "bag";
 export type RelicKind = "calm" | "reason" | "greed" | "might" | "vigor" | "ward" | "fortune" | "mending"
   // 拡充（物量レビュー PR3・2026-06-28）：8→13 効果。重複基テンプレ頼みを解消し収集/エンドゲームの幅を広げる。
@@ -125,20 +125,25 @@ export type ArmorProc = "barbs" | "block" | "cleanse" | "stagger" | "daunt"
   | "reflectall" | "negate" | "hasten" | "adapt" | "purge";
 export interface Item {
   id: string; slot: ItemSlot; name: string;
-  dmg?: number;             // 武器：近接ダメージ+（銘・+N 込みの最終値）
-  reduce?: number;          // 防具：被ダメージ-（銘・+N 込みの最終値）
+  dmg?: number;             // 武器：近接ダメージ+（強化込みの最終値。銘は数字を足さない）
+  reduce?: number;          // 防具：被ダメージ-（強化込みの最終値。銘は数字を足さない）
   relic?: RelicKind;        // 遺物：パッシブ種
   proc?: WeaponProc | ArmorProc; // 発動効果（武器=命中時／防具=被弾時。基テンプレ由来＝名前でなく base から導出）
   capacity?: number;        // 鞄：持ち物の枠+（持ち物システム Phase2）
   reach?: number;           // 武器：射程（槍=2＝十字4方向・射程2・直線貫通・斜め攻撃不可・踏み込み不可。未設定=1＝8方向隣接の剣）。基テンプレ由来＝銘/+N と独立
   sweep?: boolean;          // 武器：薙刀＝距離2の横3マスバー（v0.150.0＝十字4方向・中央100%/肩80%・隣接は死角＝斬れない・踏み込み不可・会心で押し出し+stagger）。基テンプレ由来＝銘/+N と独立
   exposurePerTurn?: number; // 装備中の毎ターン深蝕（蝕=正／浄=負／異物の副作用）
-  unidentified?: boolean;   // 未鑑定（装備すると判明）
-  // ルートシステム（銘×基×+N）。旧セーブは未設定＝name と焼かれた値で従来どおり動く（非破壊）。
-  baseName?: string;        // 基(base)の名（例 "長剣"）＝itemByName 分解・打ち直しの基点
-  affix?: string;           // 銘(affix)の key（AFFIXES）。無銘なら未設定
+  unidentified?: boolean;   // 未鑑定＝鑑定するまで装備できない（段階2）。未鑑定の間、name は見えている部分だけの名前
+  // 品の形（段階2・docs/stage-2-items-design.md §2.1）。数字と挙動の旗は（基または名品・銘・強化）の3つから forgeItem が決める。
+  baseName: string;         // 基(base)の名（例 "長剣"）。名品は名品の名前
+  affix?: string;           // 銘(affix)の key（AFFIXES）。数字ではなく挙動を表す。無銘なら未設定
   enchant?: number;         // 強化度 +N（武器/防具）。+0 なら未設定
+  unique?: string;          // 名品の id（例 "mw_pick"）。名品でなければ未設定（枠と表は 2c）
+  engraved?: boolean;       // 銘が刻銘で付いたものなら true（2d）
+  history?: ItemHistory[];  // 来歴（最大8。2d）
 }
+/** 来歴の1行。born＝主から生まれた名品／slew＝この武器で主を討った。 */
+export interface ItemHistory { kind: "born" | "slew"; gen: number; dive: number; section: number; bearer: string; host?: string }
 // bag は任意＝旧セーブ非破壊（migrate 不要・version 据え置き）。
 export interface Equipment { weapon: Item | null; armor: Item | null; relic: Item | null; bag?: Item | null; }
 

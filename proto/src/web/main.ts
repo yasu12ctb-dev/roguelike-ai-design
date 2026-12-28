@@ -21,7 +21,8 @@ import {
   DEPTH_SEAL_AT, ABYSS_DEPTH, RELIC_EXPOSURE_PER_TURN, RELIC_PURSUER_EVERY, RELIC_PURSUER_CAP,
 } from "../progression.ts";
 import { SPELLS, spellByKey, warpDamage } from "../spells.ts";
-import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, itemPower, itemLabel, itemShort, itemValue, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
+import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, itemPower, visibleLabel, visibleShort, visibleValue, visiblePower, appraisalFee, canEquip, sellPrice, SMITH_SELL_MUL, MERCHANT_SELL_MUL, oddmentsTier, oddmentsPrice, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
+import { equipItem, unequipItem, identifyOwned } from "../armory.ts";
 import { ARTIFACT_MIN_DEPTH, rollArtifact, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../loot.ts";
 import {
   renderDeathLine, renderRediscovery, renderRumor, renderArcBeat, matchSetPiece, fillStoryletText, fillDungeonText, fillActorText,
@@ -826,7 +827,7 @@ type TrialStats = { turns: number; dmgTaken: number; kills: number; noHitTurns: 
 let trialStats: TrialStats | null = null;
 const TRIAL_WEAPON: Record<string, string> = { sword: "戦鎚", spear: "刺突槍", naginata: "大薙刀" }; // 各クラスの代表基（reach/sweep は基テンプレ由来）
 const TRIAL_DMG = 3; // ①武器正規化：攻撃値を揃え「間合い・機構」だけを比較する（旧＝刺突槍d8/戦鎚d11/大薙刀d17 と深度・攻撃値が不揃いだった是正）
-function trialForge(cls: string): Item | null { const b = TRIAL_WEAPON[cls]; if (!b) return null; const it = forgeItem(b, null, 0) ?? itemByName(b); if (it) it.dmg = TRIAL_DMG; return it; }
+function trialForge(cls: string): Item | null { const b = TRIAL_WEAPON[cls]; if (!b) return null; const it = forgeItem(b, null, 0); if (it) it.dmg = TRIAL_DMG; return it; }
 try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.dbg") === "1") (window as any).__hazTest = {
   state: () => {
     const run = (dx: number, dy: number) => { let n = 0; for (let k = 1; k <= 6 && floor; k++) { const x = player.x + dx * k, y = player.y + dy * k; if (tileAt(floor, x, y) !== 1 || floor.monsters.some((m) => m.hp > 0 && m.x === x && m.y === y)) break; n++; } return n; };
@@ -848,8 +849,8 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   armGuard: () => { guardArmed = true; },
   monStun: (i: number) => floor?.monsters.filter((m) => m.hp > 0)[i]?.stunned ?? 0, // 薙刀 stagger E2E：会心薙ぎ後に敵が stunned になったか
   monIntents: () => (floor?.monsters.filter((m) => m.hp > 0) ?? []).map((m) => m.intent?.type ?? null), // stagger は planMonsters で intent="wait" に変換される＝それを直接観測
-  giveWeapon: (baseName: string) => { const it = forgeItem(baseName, null, 0) ?? itemByName(baseName); if (it && world.current) { world.current.equipment.weapon = it; updateStatus(); } return world.current?.equipment.weapon?.name ?? null; },
-  giveRelic: (baseName: string) => { const it = forgeItem(baseName, null, 0) ?? itemByName(baseName); if (it && world.current) { world.current.equipment.relic = it; updateStatus(); } return world.current?.equipment.relic?.relic ?? null; }, // mending E2E（PR3・案Y）：遺物を装備して自然回復の挙動を検証
+  giveWeapon: (baseName: string) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { equipItem(world, it); updateStatus(); } return world.current?.equipment.weapon?.name ?? null; },
+  giveRelic: (baseName: string) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { equipItem(world, it); updateStatus(); } return world.current?.equipment.relic?.relic ?? null; }, // mending E2E（PR3・案Y）：遺物を装備して自然回復の挙動を検証
   forceDive: () => { if (world.current) { abyssDivePending = false; portalDivePending = false; void startDive(); } return !!world.current; },
   setHp: (v: number) => { hp = v; },
   getHp: () => hp,
@@ -883,7 +884,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   wanderState: () => ({ turns: wanderTurns, count: wanderCount, mons: (floor?.monsters ?? []).filter((m) => m.hp > 0).length }),
   wanderPositions: () => (floor?.monsters ?? []).filter((m) => m.hp > 0 && m.id.startsWith("wander")).map((m) => ({ x: m.x, y: m.y })),
   farVisible: (x: number, y: number) => { if (!floor) return null; const vis = computeFov(floor, player); return vis.has(mapIdx(floor, x, y)); },
-  giveArmor: (baseName: string, reduceOverride?: number) => { const it = forgeItem(baseName, null, 0) ?? itemByName(baseName); if (it && world.current) { if (reduceOverride !== undefined) it.reduce = reduceOverride; world.current.equipment.armor = it; updateStatus(); } return world.current?.equipment.armor?.reduce ?? null; },
+  giveArmor: (baseName: string, reduceOverride?: number) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { if (reduceOverride !== undefined) it.reduce = reduceOverride; equipItem(world, it); updateStatus(); } return world.current?.equipment.armor?.reduce ?? null; },
   spawnDmg: (dx: number, dy: number, key: string, dmgv: number, hpv?: number) => { if (!floor) return; const kind = MONSTER_KINDS.find((k) => k.key === key); if (!kind) return; floor.monsters.push({ id: `qd_${floor.monsters.length}`, kind: { ...kind, dmg: dmgv }, hp: hpv ?? kind.hp, x: player.x + dx, y: player.y + dy, awake: true, intent: null }); planMonsters(floor, player, rng, companion); },
   getExposure: () => world.current?.exposure ?? 0,
   setExposure: (v: number) => { if (world.current) world.current.exposure = v; }, // P2-B E2E
@@ -1044,7 +1045,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   trial: (scenario: string, weapon: string) => {
     if (!floor || !world.current) return false;
     const wit = trialForge(weapon); // ①武器正規化（攻撃値を TRIAL_DMG に揃える・reach/sweep は基テンプレ由来）
-    if (wit) world.current.equipment.weapon = wit; else return false;
+    if (!wit || !equipItem(world, wit).ok) return false;
     // ③gearBag＝他クラス2種を控えに（正規化済み）＝戦闘中の「一手交換」を trialSwapWeapon で比較できる。
     world.current.gearBag = (["sword", "spear", "naginata"].filter((c) => c !== weapon).map((c) => trialForge(c)).filter(Boolean) as Item[]);
     floor.monsters = [];
@@ -1098,7 +1099,8 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     const i = target ? bag.findIndex((it) => it.slot === "weapon" && matches(it)) : bag.findIndex((it) => it.slot === "weapon");
     if (i < 0) return null;
     const incoming = bag[i], outgoing = world.current.equipment.weapon;
-    world.current.equipment.weapon = incoming; bag.splice(i, 1); if (outgoing) bag.push(outgoing);
+    if (!equipItem(world, incoming).ok) return null;
+    bag.splice(i, 1); if (outgoing) bag.push(outgoing);
     trialStats.swaps++;
     updateStatus();
     await turnPass(); // 戦闘中の持ち替え＝一手消費（敵が動く）＝本体の戦闘中スワップと同じコスト
@@ -1106,7 +1108,35 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     return incoming.name;
   },
   trialStats: () => trialStats ? { ...trialStats } : null,
+  // ---- 段階2（2a）の鑑定 E2E 用（tools/e2e-identify.mjs）。未鑑定の品は本物の抽選から引く＝旗を立てる口を増やさない（G4・G5）。 ----
+  idPickup: (base: string, affix: string | null, enc = 0) => { const it = idTestGear(base, affix, enc); if (!it || busy) return false; pendingDrops.push(it); void handleDrops(); return true; }, // 本物の拾い物の窓を開く
+  idStow: (base: string, affix: string | null, enc = 0, n = 1) => { const ch = world.current; if (!ch) return 0; for (let i = 0; i < n; i++) { const it = idTestGear(base, affix, enc); if (it) (ch.gearBag ??= []).push(it); } return ch.gearBag?.length ?? 0; },
+  idFill: (base: string, affix: string | null, enc = 0) => { const ch = world.current; if (!ch) return 0; while (packUsed(ch) < packCapacity(ch)) { const it = idTestGear(base, affix, enc); if (!it) break; (ch.gearBag ??= []).push(it); } return ch.gearBag?.length ?? 0; },
+  idReset: (gold = 500, tomes = 0) => { const ch = world.current; if (!ch) return; ch.gearBag = []; world.stashGear = []; ch.gold = gold; ch.inventory = tomes ? [{ key: "idscroll", qty: tomes }] : []; world.homeUnlocked = true; updateStatus(); },
+  idTryEquip: (base: string, affix: string | null, enc = 0) => { const it = idTestGear(base, affix, enc); return it ? equipItem(world, it).ok : null; }, // 試験用の入口も equipItem を通る＝未鑑定は断られる
+  idOpen: (which: string) => {
+    const ch = world.current; if (!ch || busy) return false;
+    if (which === "gear") void gearSheet(ch); else if (which === "appraise") void appraiseShop(); else if (which === "smithSell") void smithSell();
+    else if (which === "homeDeposit") void homeDeposit(); else if (which === "homeView") void homeView(); else if (which === "oddmentsBuy") void oddmentsBuy(); else return false;
+    return true;
+  },
+  idSeed: (n: number) => { rng = makeRng(n >>> 0); return true; }, // 棚の抽選を再現できるように、画面側の乱数の種を固定する
+  idState: () => {
+    const ch = world.current; if (!ch) return null;
+    const row = (it: Item) => ({ name: it.name, base: it.baseName, affix: it.affix ?? null, enchant: it.enchant ?? 0, hidden: !!it.unidentified });
+    return { gold: ch.gold, busy, used: packUsed(ch), cap: packCapacity(ch), tomes: (ch.inventory ?? []).find((x) => x.key === "idscroll")?.qty ?? 0,
+      equipped: (["weapon", "armor", "relic", "bag"] as ItemSlot[]).map((sl) => ch.equipment[sl]).filter((x): x is Item => !!x).map(row), bag: (ch.gearBag ?? []).map(row), stash: (world.stashGear ?? []).map(row) };
+  },
 }; } catch {}
+/** 鑑定 E2E 用：指定の（基・銘・強化）の品。銘つきは、本物の抽選（奇物堂と同じ「必ず銘つき」）から同じ組が出るまで引く＝未鑑定のまま返る。 */
+function idTestGear(base: string, affix: string | null, enc: number): Item | null {
+  if (!affix) return forgeItem(base, null, enc);
+  for (let s = 1; s <= 400; s++) {
+    const r = makeRng(0x1d000000 + s);
+    for (let n = 0; n < 40; n++) for (let depth = 1; depth <= 50; depth++) { const it = rollItem(depth, r, { affixed: true }); if (it.baseName === base && it.affix === affix && (it.enchant ?? 0) === enc) return it; }
+  }
+  return null;
+}
 let crowd: CrowdActor[] = [];        // 街路の群衆（使い捨て・非永続）
 let interior: Interior | null = null; // 屋内シーン（null=街路）
 let townReturn: Pos | null = null;    // 屋内に入る直前の街路位置（出たら戻る）
@@ -1875,7 +1905,7 @@ async function questBoard(board: "guild" | "noble" | "tavern" = "guild") {
   busy = true;
   const ch = world.current!;
   // fetch（納品）／contraband（密売）：袋に必要点数が揃った active を done に昇格（受取時に消費）。開板時に一度判定。
-  //   fetch＝指定スロットの武具/遺物／contraband＝未鑑定の異物（呪物）。predicate だけ違う同型。
+  //   fetch＝指定スロットの武具/遺物／contraband＝未鑑定の品（正体の知れぬ品）。predicate だけ違う同型。
   for (const q of activeQuests(world)) {
     if ((q.kind === "fetch" || q.kind === "contraband") &&
       (ch.gearBag ?? []).filter((it) => questItemMatch(q, it)).length >= (q.need ?? 1)) q.status = "done";
@@ -1899,7 +1929,7 @@ async function questBoard(board: "guild" | "noble" | "tavern" = "guild") {
   const claimRun = (q: Quest) => {
     if (q.kind === "fetch" || q.kind === "contraband") { // 納品/密売：受取時に袋から need 点（安い順）を渡す。売却済み等で足りなければ差し戻す。
       const bag = ch.gearBag ?? [];
-      const matches = bag.filter((it) => questItemMatch(q, it)).sort((a, b) => itemValue(a) - itemValue(b));
+      const matches = bag.filter((it) => questItemMatch(q, it)).sort((a, b) => visibleValue(a) - visibleValue(b));
       if (matches.length < (q.need ?? 1)) { q.status = "active"; log("納める品が足りない。もう一度深みで見つけてこよう。", "warn"); return; }
       for (let n = 0; n < (q.need ?? 1); n++) { const it = matches.shift()!; const idx = bag.indexOf(it); if (idx >= 0) bag.splice(idx, 1); }
       dedupeGearBag(ch);
@@ -1919,7 +1949,7 @@ async function questBoard(board: "guild" | "noble" | "tavern" = "guild") {
       const art = rollArtifact(Math.max(ARTIFACT_MIN_DEPTH, q.targetDepth ?? ABYSS_DEPTH), rng);
       if (art) {
         ch.gearBag ??= []; ch.gearBag.push(art); dedupeGearBag(ch);
-        sfx("seal"); log(`統治者より秘宝「${itemLabel(art)}」を賜った（袋へ）。`, "cue");
+        sfx("seal"); log(`統治者より秘宝「${visibleLabel(art)}」を賜った（袋へ）。`, "cue");
         if (!ch.traits.includes("統治者の覇者")) ch.traits.push("統治者の覇者");
       }
     }
@@ -1994,9 +2024,9 @@ async function questBoard(board: "guild" | "noble" | "tavern" = "guild") {
   }
   busy = false;
 }
-// 武具屋 売る：袋の未装備装備を確実・高値（itemValue×0.6）で買い取る。
-const APPRAISE_MUL = 0.4; // 鑑定料＝鑑定後価値の4割（拾い得を残しつつ、装備で賭けるより安全な対価）
-/** 奇物堂（古物商クオ）：拾った未鑑定品（gearBag）を料金を払って鑑定する＝装備せずに正体を明かす。 */
+// 武具屋 売る：袋の未装備装備を確実・高値（visibleValue×0.6）で買い取る。
+/** 奇物堂（古物商クオ）：拾った未鑑定品（gearBag）を料金を払って鑑定する。未鑑定の品は、鑑定するまで装備できない。
+ *  鑑定料は定額（銘つき・名品）＝見えている部分だけで決まるので、値段から正体は漏れない（appraisalFee。G6）。 */
 async function appraiseShop() {
   const ch = world.current!;
   dedupeGearBag(ch); // 防御：袋の参照重複を除いてから
@@ -2005,48 +2035,47 @@ async function appraiseShop() {
     const unid = bag.map((it, i) => ({ it, i })).filter((o) => o.it.unidentified);
     if (!unid.length) {
       busy = true;
-      await sheet({ text: "鑑定するものはないようだ。迷宮で『見知らぬ』品を拾ったら、袋に入れて持っておいで。", meta: "奇物堂 ── 鑑定", options: ["わかった"] });
+      await sheet({ text: "鑑定するものはないようだ。迷宮で正体の知れぬ品を拾ったら、袋に入れて持っておいで。", meta: "奇物堂 ── 鑑定", options: ["わかった"] });
       busy = false; break;
     }
-    const fee = (it: Item) => Math.max(6, Math.round(itemValue({ ...it, unidentified: false }) * APPRAISE_MUL));
     busy = true;
     const r = await sheet({
       text: `クオは品を矯めつ眇めつする。所持 金${ch.gold}。\n袋の未鑑定 ${unid.length} 点。どれを観てもらう？`,
-      meta: "奇物堂 ── 鑑定（料を払えば、装備せずとも正体が分かる）",
-      options: [...unid.map((o) => `見知らぬ${SLOT_LABEL[o.it.slot]} → 鑑定料 ${fee(o.it)}金`), "やめる"],
+      meta: "奇物堂 ── 鑑定（鑑定するまで、身につけられない）",
+      options: [...unid.map((o) => `${visibleLabel(o.it)} → 鑑定料 ${appraisalFee(o.it)}金`), "やめる"],
     });
     busy = false;
     const k = r.pick - 1;
     if (k < 0 || k >= unid.length) break;
-    const it = unid[k].it, cost = fee(it);
+    const it = unid[k].it, cost = appraisalFee(it);
     if (ch.gold < cost) {
       busy = true;
       await sheet({ text: `金が足りない（鑑定料 ${cost}・所持 ${ch.gold}）。`, options: ["仕方ない"] });
       busy = false; continue;
     }
-    ch.gold -= cost; it.unidentified = false; sfx("buy");
+    if (!identifyOwned(world, it)) continue; // 持っていない・もう鑑定済み＝何も払わせない
+    ch.gold -= cost; sfx("buy");
     log(`鑑定した――《${it.name}》。${itemPower(it)}（鑑定料 ${cost}／所持 ${ch.gold}）。`, "warn");
     save();
   }
 }
 
-// 奇物堂 act1「奇妙な異物を買う」：未鑑定の品を一律料金で買う賭け（当たり＝強い異物／外れ＝凡品）。
-// 中身を値で悟らせないため価格は一律。買った品は袋へ＝鑑定(act0)するか装備すれば正体が分かる。
+// 奇物堂 act1「奇妙な異物を買う」：銘つきの品を、未鑑定のまま一律料金で買う賭け（§10 の案 H）。
+// 見えるのは基と強化まで。どの銘かを値で悟らせないため価格は一律。買った品は袋へ＝鑑定(act0)すれば正体が分かる。
 async function oddmentsBuy() {
   busy = true;
   const ch = world.current!;
-  const tier = Math.max(4, ch.level + 1);
-  const stock = [rollItem(tier, rng, { boss: true }), rollItem(tier, rng, { boss: true }), rollItem(tier, rng, { boss: true })];
-  for (const it of stock) it.unidentified = true; // 奇物堂の品は必ず未鑑定（賭け）
-  const price = 14 + tier * 3; // 一律＝中身（異物か凡品か）を値段から読ませない
+  const tier = oddmentsTier(ch.level);
+  const stock = [0, 1, 2].map(() => rollItem(tier, rng, { boss: true, affixed: true })); // 必ず銘つき＝必ず未鑑定
+  const price = oddmentsPrice(tier); // 一律＝どの銘かを値段から読ませない
   if (packUsed(ch) >= packCapacity(ch)) {
     await sheet({ text: "クオは布を畳む。「荷物がいっぱいだろう。先に整理しておいで」。", meta: "奇物堂 ── 異物を買う", options: ["わかった"] });
     busy = false; return;
   }
   const r = await sheet({
-    text: `クオは埃をかぶった布をめくる。「曰くつきの品ばかりさ……当たりも、外れもある。鑑定はせん。買ってから、己で確かめな」。\n所持 金${ch.gold}。どれも一律 ${price}金。`,
+    text: `クオは埃をかぶった布をめくる。「曰くつきの品ばかりさ……当たりも、外れもある。何を帯びているかは、売ってからの話だ。知りたきゃ、観る料は別にもらうよ」。\n所持 金${ch.gold}。どれも一律 ${price}金。`,
     meta: "奇物堂 ── 異物を買う（未鑑定の賭け）",
-    options: [...stock.map((it) => `見知らぬ${SLOT_LABEL[it.slot]}（未鑑定）／${price}金`), "やめる"],
+    options: [...stock.map((it) => `${visibleLabel(it)}／${price}金`), "やめる"],
   });
   busy = false;
   const i = r.pick - 1;
@@ -2056,7 +2085,7 @@ async function oddmentsBuy() {
   busy = true;
   await gearBagPush(stock[i]); // 袋へ（容量は事前確認済み＝必ず入る）
   busy = false;
-  log(`見知らぬ${SLOT_LABEL[stock[i].slot]}を買った（−${price}金／所持 ${ch.gold}）。正体は鑑定するか、装備すれば分かる。`, "warn");
+  log(`${stock[i].name} を買った（−${price}金／所持 ${ch.gold}）。何を帯びているかは、鑑定すれば分かる。`, "warn");
   save();
 }
 // 奇物堂 act2「品の曰くを聞く」：異物＝この世界唯一の輸出品（4-3③）の由来を語る flavor。
@@ -2073,7 +2102,7 @@ async function oddmentsLore() {
  *  busy は呼び出し側のロックを保ったまま確認する（false に落とすと開いたシートの裏で盤面が動き再入＝誤売バグの原因）。 */
 async function confirmSellGear(it: Item, gross: number): Promise<boolean> {
   const prevBusy = busy; busy = true;
-  const detail = it.unidentified ? "未鑑定（正体不明のまま手放す）" : itemPower(it);
+  const detail = it.unidentified ? `${visiblePower(it)}\n（正体不明のまま手放す）` : itemPower(it);
   const r = await sheet({
     text: `《${it.name}》／${SLOT_LABEL[it.slot]}\n${detail}\n\nこれを ＋${gross}金貨 で手放す。よろしいか？`,
     meta: "確認 ── 装備を売る",
@@ -2093,7 +2122,7 @@ async function smithSell() {
     const r = await sheet({
       text: `武具屋の主が目利きする。所持 金${ch.gold}。\n袋 ${bag.length} 点。何を売る？（武器・防具どちらも引き取る）`,
       meta: "武具屋 ── 売る（高値）",
-      options: [...bag.map((it) => `${itemLabel(it)}／${SLOT_LABEL[it.slot]}（＋${sellGear(it, SMITH_SELL_MUL)}金貨）`), "やめる"],
+      options: [...bag.map((it) => `${visibleLabel(it)}／${SLOT_LABEL[it.slot]}（＋${sellGear(it, SMITH_SELL_MUL)}金貨）`), "やめる"],
     });
     busy = false;
     const i = r.pick - 1;
@@ -2115,13 +2144,13 @@ async function smithBuyKind(slot: "weapon" | "armor") {
   const ch = world.current!;
   const tier = Math.max(3, ch.level + 1);
   const stock = [rollItemOfSlot(tier, rng, slot), rollItemOfSlot(tier, rng, slot), rollItemOfSlot(tier, rng, slot)];
-  const prices = stock.map((it) => Math.round(itemValue(it) * 1.6));
+  const prices = stock.map((it) => Math.round(visibleValue(it) * 1.6));
   const who = slot === "weapon" ? "鍛冶ヴァロ" : "甲冑師ベルガ";
   const what = SLOT_LABEL[slot];
   const r = await sheet({
     text: `${who}の${what}棚。所持 金${ch.gold}。\n買うと荷物に入る（装備は「装備・荷物を見る」から）。`,
     meta: `武具屋 ── ${what}を買う`,
-    options: [...stock.map((it, i) => `${itemLabel(it)} ${prices[i]}金貨`), "やめる"],
+    options: [...stock.map((it, i) => `${visibleLabel(it)} ${prices[i]}金貨`), "やめる"],
   });
   busy = false;
   const i = r.pick - 1;
@@ -2129,7 +2158,7 @@ async function smithBuyKind(slot: "weapon" | "armor") {
   const it = stock[i], price = prices[i];
   if (ch.gold < price) { busy = true; await sheet({ text: "金貨が足りない。", options: ["出直す"] }); busy = false; return; }
   if (packUsed(ch) >= packCapacity(ch)) { busy = true; await sheet({ text: `荷物がいっぱいだ（${packUsed(ch)}/${packCapacity(ch)}）。整理してから出直そう。`, options: ["わかった"] }); busy = false; return; }
-  ch.gold -= price; it.unidentified = false; // 購入＝装備せず荷物へ（旧装備の消失バグ修正・2026-06-29）。鑑定済み。
+  ch.gold -= price; // 購入＝装備せず荷物へ（旧装備の消失バグ修正・2026-06-29）。武具屋の品は無銘・無強化の基＝初めから鑑定済み。
   (ch.gearBag ??= []).push(it); dedupeGearBag(ch);
   sfx("buy");
   log(`${it.name} を買って荷物に入れた（−${price}金貨／所持 ${ch.gold}）。装備は「装備・荷物を見る」から。`);
@@ -2141,7 +2170,7 @@ const REFORGE_MAX = 9;
 async function smithReforge() {
   busy = true;
   const ch = world.current!;
-  const cost = (it: Item) => Math.round((15 + itemValue({ ...it, unidentified: false })) * (1 + (it.enchant ?? 0)));
+  const cost = (it: Item) => Math.round((15 + visibleValue(it)) * (1 + (it.enchant ?? 0))); // 装備している品＝必ず鑑定済み
   for (;;) {
     const eq = [ch.equipment.weapon, ch.equipment.armor].filter((it): it is Item => !!it);
     if (!eq.length) { await sheet({ text: "打ち直せる武器・防具を身につけていない。", options: ["わかった"] }); break; }
@@ -2161,7 +2190,8 @@ async function smithReforge() {
     if (ch.gold < price) { await sheet({ text: "金貨が足りない。", options: ["出直す"] }); continue; }
     const up = enchantUp(it);
     if (!up) { await sheet({ text: "この品は打ち直せない（素性が分からない）。", options: ["わかった"] }); continue; }
-    ch.gold -= price; up.unidentified = false; ch.equipment[up.slot] = up;
+    if (!equipItem(world, up).ok) continue;
+    ch.gold -= price;
     sfx("equip");
     log(`${it.name} を打ち直した――《${up.name}》（${itemPower(up)}・−${price}金貨／所持 ${ch.gold}）。`);
     save();
@@ -2444,7 +2474,7 @@ async function swapForReward(ch: Character, key: string): Promise<void> {
     drop: () => { ch.inventory = (ch.inventory ?? []).filter((x) => x !== s); },
   });
   for (const it of ch.gearBag ?? []) drops.push({
-    name: itemLabel(it),
+    name: visibleLabel(it),
     drop: () => { ch.gearBag = (ch.gearBag ?? []).filter((x) => x !== it); },
   });
   const r = await sheet({
@@ -2502,13 +2532,27 @@ function applyConsumable(ch: Character, key: string): string {
   if (u.armBuff) { armorBuffTurns = Math.max(armorBuffTurns, u.armBuff); parts.push(`防御強化 ${u.armBuff}手`); }
   if (u.haste)   { hasteTurns = Math.max(hasteTurns, u.haste); parts.push(`疾走 ${u.haste}手`); }
   // 投擲壺（u.throw）はここでは処理しない＝手動照準の非同期フロー throwConsumable→resolveThrow で解決する。
-  if (u.identify) { // 手持ち（装備＋袋）の未鑑定をすべて見極める
-    const gear: Item[] = [...Object.values(ch.equipment).filter((g): g is Item => !!g), ...(ch.gearBag ?? [])];
-    let n = 0;
-    for (const it of gear) if (it.unidentified) { it.unidentified = false; n++; }
-    parts.push(n ? `${n}点を鑑定` : "未鑑定の品はない");
-  }
+  // 鑑定の巻物（u.identify）はここでは処理しない＝どの品を鑑定するかを選ぶ窓 useIdScroll で解決する（1本で1品。§10 の案 G）。
   return parts.join("・");
+}
+/** 鑑定の巻物：荷物の未鑑定の品から1つ選んで鑑定する。鑑定したら表示用の文を返す（呼び出し側が巻物を1本減らす）。
+ *  未鑑定の品が無い・やめた＝null（巻物は減らない・手番も進まない）。busy は呼び出し側が保持する。
+ *  only＝荷物の画面で品を選んでから読むとき。その1品だけを鑑定する。 */
+async function useIdScroll(ch: Character, only?: Item): Promise<string | null> {
+  const unid = (ch.gearBag ?? []).filter((it) => it.unidentified && (!only || it === only));
+  if (!unid.length) { await sheet({ text: "いま、正体の知れぬ品は持っていない。巻物は取っておこう。", meta: "鑑定の巻物", options: ["わかった"] }); return null; }
+  let it = only;
+  if (!it) {
+    const r = await sheet({
+      text: `巻物を広げる。1本で見極められるのは、1つだけ。\n荷物の未鑑定 ${unid.length} 点。どれを観る？`,
+      meta: "鑑定の巻物",
+      options: [...unid.map((g) => visibleLabel(g)), "やめる"],
+    });
+    it = unid[r.pick - 1];
+    if (!it) return null;
+  }
+  if (!identifyOwned(world, it)) return null;
+  return `《${it.name}》と判った――${itemPower(it)}`;
 }
 const sellValue = (key: string) => Math.max(1, Math.round((consumableByKey(key)?.price ?? 2) / 2));
 
@@ -2573,7 +2617,9 @@ async function storeManage() {
     const a = await sheet({ text: `${def?.name}（${def?.desc}）`, options: ["使う", "捨てる", "戻る"] });
     if (a.pick === 1) {
       if (isCombatConsumable(def)) { await sheet({ text: "ここで使うものではない。潜ってから役に立つ。", options: ["わかった"] }); continue; }
-      const msg = applyConsumable(ch, s.key); consumeOne(ch, s.key);
+      const msg = def?.use.identify ? await useIdScroll(ch) : applyConsumable(ch, s.key);
+      if (msg === null) continue; // 鑑定の巻物をやめた・観る品が無い＝減らさない
+      consumeOne(ch, s.key);
       log(`${def?.name} を使った（${msg}）。`, "dim"); updateStatus(); save();
     } else if (a.pick === 2) {
       consumeOne(ch, s.key); log(`${def?.name} を捨てた。`, "dim"); save();
@@ -2612,8 +2658,8 @@ async function homeDeposit() {
     const equipped = eqSlots.filter((sl) => ch.equipment[sl]);
     const opts = [
       ...inv.map((s) => `消耗品：${consumableByKey(s.key)?.name ?? s.key} ×${s.qty}`),
-      ...bag.map((it) => `荷物の武具：${SLOT_LABEL[it.slot]} ${itemLabel(it)}`),
-      ...equipped.map((sl) => `装備中：${SLOT_LABEL[sl]} ${itemLabel(ch.equipment[sl]!)}`),
+      ...bag.map((it) => `荷物の武具：${SLOT_LABEL[it.slot]} ${visibleLabel(it)}`),
+      ...equipped.map((sl) => `装備中：${SLOT_LABEL[sl]} ${visibleLabel(ch.equipment[sl]!)}`),
     ];
     if (!opts.length) { await sheet({ text: "預けられる持ち物も装備もない。", options: ["閉じる"] }); break; }
     const r = await sheet({
@@ -2637,8 +2683,8 @@ async function homeDeposit() {
     } else { // 装備中（外して武具庫へ）
       if (homeFull()) { await sheet({ text: "武具庫がもう一杯だ。", options: ["戻る"] }); continue; }
       const sl = equipped[i - inv.length - bag.length];
-      const it = ch.equipment[sl]!;
-      world.stashGear ??= []; world.stashGear.push(it); ch.equipment[sl] = null;
+      const it = unequipItem(world, sl)!;
+      world.stashGear ??= []; world.stashGear.push(it);
       sfx("equip"); log(`${it.name} を外して武具庫に納めた。`, "dim"); updateStatus(); save();
     }
   }
@@ -2652,7 +2698,7 @@ async function homeWithdraw() {
     const st = world.stash ?? [], gear = world.stashGear ?? [];
     const opts = [
       ...st.map((s) => `消耗品：${consumableByKey(s.key)?.name ?? s.key} ×${s.qty}`),
-      ...gear.map((it) => `装備：${SLOT_LABEL[it.slot]} ${itemLabel(it)}`),
+      ...gear.map((it) => `装備：${SLOT_LABEL[it.slot]} ${visibleLabel(it)}`),
     ];
     if (!opts.length) { await sheet({ text: "保管庫は空だ。", options: ["閉じる"] }); break; }
     const r = await sheet({
@@ -2676,7 +2722,7 @@ async function homeWithdraw() {
       }
       ch.gearBag ??= []; ch.gearBag.push(it);
       world.stashGear = gear.filter((g) => g !== it);
-      sfx("pickup"); log(`武具庫から ${itemLabel(it)} を荷物に移した（装備は「装備・荷物を見る」から）。`, "dim"); updateStatus(); save();
+      sfx("pickup"); log(`武具庫から ${visibleLabel(it)} を荷物に移した（装備は「装備・荷物を見る」から）。`, "dim"); updateStatus(); save();
     }
   }
   busy = false;
@@ -2686,7 +2732,7 @@ async function homeView() {
   busy = true;
   const st = world.stash ?? [], gear = world.stashGear ?? [];
   const consRows: SheetRow[] = st.length ? st.map((s) => ({ label: consumableByKey(s.key)?.name ?? s.key, value: `×${s.qty}` })) : [{ text: "（なし）", dim: true }];
-  const armoryRows: SheetRow[] = gear.length ? gear.map((it) => ({ label: SLOT_LABEL[it.slot], value: itemLabel(it) })) : [{ text: "（なし）", dim: true }];
+  const armoryRows: SheetRow[] = gear.length ? gear.map((it) => ({ label: SLOT_LABEL[it.slot], value: visibleLabel(it) })) : [{ text: "（なし）", dim: true }];
   await sheet({
     text: `代々の物入れ。預けたものは世代を越えて全て次代へ受け継がれる（H&S の蓄え）。`,
     sections: [{ header: "消耗品", rows: consRows }, { header: "武具庫", rows: armoryRows }],
@@ -3595,15 +3641,15 @@ async function characterCreation() {
   if (heirAnc) {
     for (const gname of heirAnc.origin.gearTags) {
       const it = itemByName(gname);
-      if (it && !ch.equipment[it.slot]) { it.unidentified = false; ch.equipment[it.slot] = it; }
+      if (it && !ch.equipment[it.slot]) equipItem(world, it); // 名前から作った品は鑑定済み（写しから移すへ変えるのは 2d）
     }
     log(`${heirAnc.origin.name}の遺した装備を受け継いだ。家督とともに。`, "cue");
   }
   // 序盤の丸腰を解消（テストプレイFB 2026-07-03・案A・ユーザー承認）：装備の空きスロットに最低限の支給品
   // （短刀＝攻+1／革鎧＝被ダメ-1・鑑定済み）を配る。継承で得た装備があればそちらを優先＝上書きしない。
   // 冒険者が丸腰で潜る不自然さの解消＝支給は最弱基ゆえ「終始シビア」の数値曲線は崩さない（序盤だけを緩める）。
-  if (!ch.equipment.weapon) { const w = forgeItem("短刀", null, 0); if (w) { w.unidentified = false; ch.equipment.weapon = w; } }
-  if (!ch.equipment.armor)  { const a = forgeItem("革鎧", null, 0); if (a) { a.unidentified = false; ch.equipment.armor = a; } }
+  if (!ch.equipment.weapon) { const w = forgeItem("短刀", null, 0); if (w) equipItem(world, w); }
+  if (!ch.equipment.armor)  { const a = forgeItem("革鎧", null, 0); if (a) equipItem(world, a); }
   // 家格の恩恵（4-14G 層3）：家が栄えるほど、次の当主は家の蓄え（治癒の膏薬・餞別）を携えて発つ＝微小。
   const hr = houseRank();
   if (hr.tier >= 1) {
@@ -6290,27 +6336,28 @@ async function handleDrops() {
   save(); updateStatus(); draw();
 }
 
-/** 装備プロンプト（busy は呼び出し側が保持）。装備すると未鑑定は判明する。 */
+/** 装備プロンプト（busy は呼び出し側が保持）。未鑑定の品は装備できない＝「荷物にしまう」「見送る」だけを出す（G5）。 */
 async function equipPrompt(item: Item) {
   const ch = world.current;
   if (!ch) return;
   const cur = ch.equipment[item.slot];
-  const head = item.unidentified
-    ? `見知らぬ${SLOT_LABEL[item.slot]}を手にした。（未鑑定：装備すれば正体が分かる）`
-    : `${item.name} を手にした。（${itemPower(item)}）`;
-  const r = await sheet({
-    text: head + (cur ? `\n今の${SLOT_LABEL[item.slot]}：${itemLabel(cur)}` : ""),
+  const wearable = canEquip(item);
+  const head = `${item.name} を手にした。（${visiblePower(item)}）`;
+  const stow = wearable ? "荷物にしまう（街/行商人で売る）" : "荷物にしまう（鑑定すれば身につけられる）";
+  const r0 = await sheet({
+    text: head + (cur ? `\n今の${SLOT_LABEL[item.slot]}：${visibleLabel(cur)}` : ""),
     meta: `${SLOT_LABEL[item.slot]} ── 拾い物（荷物 ${packUsed(ch)}/${packCapacity(ch)}）`,
-    options: [cur ? `装備する（今の${SLOT_LABEL[item.slot]}は荷物へ）` : "装備する", "荷物にしまう（街/行商人で売る）", "見送る（置いていく）"],
+    options: wearable
+      ? [cur ? `装備する（今の${SLOT_LABEL[item.slot]}は荷物へ）` : "装備する", stow, "見送る（置いていく）"]
+      : [stow, "見送る（置いていく）"],
   });
-  if (r.pick === 1) {
-    item.unidentified = false; // 装備で鑑定
-    ch.equipment[item.slot] = item;
+  const r = { pick: wearable ? r0.pick : r0.pick + 1 }; // 1=装備 2=しまう 3=見送る にそろえる
+  if (r.pick === 1 && equipItem(world, item).ok) {
     sfx("equip");
     log(`${item.name} を装備した（${itemPower(item)}）。`);
     if (item.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
     if (cur) await gearBagPush(cur); // 外した今の装備は袋へ（消失しない。満杯なら捨てる物を選ばせる）
-  } else if (r.pick === 2) {
+  } else if (r.pick === 1 || r.pick === 2) { // 装備を断られた品（未鑑定）も、消さずに荷物へ回す
     await gearBagPush(item);
   }
   save(); updateStatus(); // 装備変更を HUD に反映（槍⇔剣の踏み込みボタン表示など）
@@ -6336,13 +6383,13 @@ async function gearBagPush(item: Item): Promise<void> {
     const r = await sheet({
       text: `荷物がいっぱいだ（${packUsed(ch)}/${cap}）。\n武具を置いて、これを入れるか？（薬を減らすなら持ち物から）`,
       meta: "荷物 ── 満杯",
-      options: [...ch.gearBag.map((g) => `「${itemLabel(g)}」を置いて入れ替える`), "これを見送る"],
+      options: [...ch.gearBag.map((g) => `「${visibleLabel(g)}」を置いて入れ替える`), "これを見送る"],
     });
     const i = r.pick - 1;
     if (i < 0 || i >= ch.gearBag.length) { log(`${item.name} は置いていった。`, "dim"); return; }
     const dropped = ch.gearBag.splice(i, 1)[0];
     ch.gearBag.push(item);
-    log(`「${itemLabel(dropped)}」を置き、${item.name} を荷物に入れた。`, "dim");
+    log(`「${visibleLabel(dropped)}」を置き、${item.name} を荷物に入れた。`, "dim");
     return;
   }
   ch.gearBag.push(item);
@@ -6351,8 +6398,7 @@ async function gearBagPush(item: Item): Promise<void> {
 }
 
 /** 装備の売値（武具屋＝確実・高値／行商人＝便利・安値）。 */
-const SMITH_SELL_MUL = 0.6, MERCHANT_SELL_MUL = 0.45;
-const sellGear = (it: Item, mul: number) => Math.max(1, Math.round(itemValue(it) * mul));
+const sellGear = sellPrice; // 倍率と式は items.ts（転売で得をしないことを src/item-check.ts が確かめる）
 
 // ---------- 深蝕魔法（4-11F③）。燃料＝深蝕。詠唱＝そのターンの行動。自動対象で最小UX ----------
 const LEARN_EVERY = 4; // 術をレベルアップで識る間隔（4レベルに1度＝毎レベル習得を避ける。他の入手法は別途）
@@ -6419,7 +6465,11 @@ $("bagBtn").onclick = async () => {
     if (thrown) { consumeOne(ch, s.key); await turnPass(); }
     return;
   }
-  const msg = applyConsumable(ch, s.key); consumeOne(ch, s.key);
+  let msg: string | null;
+  if (def?.use.identify) { busy = true; msg = await useIdScroll(ch); busy = false; } // どの品を観るかを選ぶ（やめたら非消費・非手番）
+  else msg = applyConsumable(ch, s.key);
+  if (msg === null) return;
+  consumeOne(ch, s.key);
   sfx("consume");
   log(`${def?.name} を使った（${msg}）。`, "warn");
   await turnPass(); // 一手経過＝敵の手番（迷宮／街防衛戦）
@@ -7088,10 +7138,10 @@ function rollKillLoot(mon: Monster, trail: GearTrail): void {
     ch.gearBag ??= [];
     if (packUsed(ch) < packCapacity(ch)) { // 空きがあれば低摩擦の自動収納（従来どおり）
       ch.gearBag.push(it); sfx("pickup", 0.1);
-      log(`亡骸が ${itemLabel(it)} を遺していた（荷物 ${packUsed(ch)}/${packCapacity(ch)}）。`, "dim");
+      log(`亡骸が ${visibleLabel(it)} を遺していた（荷物 ${packUsed(ch)}/${packCapacity(ch)}）。`, "dim");
     } else { // 満杯でも捨てない＝手番のあとに装備/入替/見送りを選ぶ（宝箱/ボスと同じ pendingDrops→handleDrops 経路）
       pendingDrops.push(it); sfx("pickup", 0.1);
-      log(`亡骸が ${itemLabel(it)} を遺した——荷物は満杯。取捨はこの手番のあとで選ぶ。`, "dim");
+      log(`亡骸が ${visibleLabel(it)} を遺した——荷物は満杯。取捨はこの手番のあとで選ぶ。`, "dim");
     }
   }
   if (rng.next() < 0.06) { // 消耗品：たまに薬の類（上位品は等級で解禁＝浅層で深部品を落とさない）
@@ -7380,9 +7430,9 @@ async function ascendWithRelic() {
     meta: "奉献の試練 ── 聖遺物の処遇", options: ["街へ奉納する（街の加護）", "佩用する（伝説級の遺物）"],
   });
   if (r.pick === 2) {
-    const relic: Item = { id: `relic_ascend_${world.ascended}`, slot: "relic", name: "奉献の聖遺物", relic: "calm" };
-    if (ch.equipment.relic) (world.stashGear ??= []).push(ch.equipment.relic); // 旧遺物は武具庫へ退避
-    ch.equipment.relic = relic;
+    const relic = forgeItem("奉献の聖遺物", null, 0)!; // 抽選に出ない基（items.ts の granted）。装備へ書くのは equipItem だけ（G5）
+    const { prev } = equipItem(world, relic);
+    if (prev) (world.stashGear ??= []).push(prev); // 旧遺物は武具庫へ退避
     log("聖遺物を佩用した。深みの蝕みが、目に見えて和らぐ（遺物：静寂）。", "warn");
   } else {
     if (!world.flags?.includes("relic_offered")) (world.flags ??= []).push("relic_offered");
@@ -7425,7 +7475,7 @@ async function maybeDungeonEvent(depth: number): Promise<boolean> {
   return true;
 }
 
-/** 迷宮の行商人との出会い（4-10G）：袋の拾い物を安値（itemValue×0.45）でその場買い取り。
+/** 迷宮の行商人との出会い（4-10G）：袋の拾い物を安値（visibleValue×0.45）でその場買い取り。
  *  売る物があるときだけ稀に出る。帰還の試練中は出ない（追われている最中なので）。 */
 async function maybeMerchantEncounter(): Promise<boolean> {
   const ch = world.current;
@@ -7445,7 +7495,7 @@ async function maybeMerchantEncounter(): Promise<boolean> {
         ? "通路の角で、燭を提げた行商人とすれ違った。\n「やあ旅の人、迷宮で拾った得物はないかね。…言っておくが、街の鍛冶ほどの値は出せんよ」\n"
         : "「ほかには？」\n") + `所持 金${ch.gold}／袋 ${b.length} 点。`,
       meta: "迷宮 ── 行商人との出会い",
-      options: [...b.map((it) => `${itemLabel(it)}／${SLOT_LABEL[it.slot]}（＋${sellGear(it, MERCHANT_SELL_MUL)}金貨）`), "売らずに別れる"],
+      options: [...b.map((it) => `${visibleLabel(it)}／${SLOT_LABEL[it.slot]}（＋${sellGear(it, MERCHANT_SELL_MUL)}金貨）`), "売らずに別れる"],
     });
     first = false;
     const i = r.pick - 1;
@@ -8184,10 +8234,10 @@ async function charScreen() {
       { label: "深蝕", value: ch.exposure.toFixed(2), cls: "exp", note: "牙の閾 1.5" },
     ];
     if (ch.carryingRelic) selfRows.push({ text: "★聖遺物 携行中", cls: "warn" });
-    // 要約は **銘・+N までの短い名（itemShort）**＝性能説明（攻＋5・薙ぎ払い…）は「装備・持ち物を見る」で読む。
+    // 要約は **銘・+N までの短い名（visibleShort）**＝性能説明（攻＋5・薙ぎ払い…）は「装備・持ち物を見る」で読む。
     // 性能つきラベルを出すと 375×812 で装備行が数行に伸びて一画面に収まらない（実装備で実測 +86px）。
     const gearRows: SheetRow[] = eqSlots.map((sl) => ({
-      label: SLOT_LABEL[sl], value: ch.equipment[sl] ? itemShort(ch.equipment[sl]!) : "—",
+      label: SLOT_LABEL[sl], value: ch.equipment[sl] ? visibleShort(ch.equipment[sl]!) : "—",
     }));
     const spellRows: SheetRow[] = ch.spells.length
       ? [{ label: "構え", value: `${lo.length}/${LOADOUT_CAP}` }]
@@ -8269,9 +8319,9 @@ const PROC_MARK: Record<NonNullable<Item["proc"]>, string> = {
 };
 function nameWithSigils(it: Item, equipped: boolean): string {
   const pre = it.unidentified ? `<span class="sigq">？</span>` : equipped ? `<span class="sig">★</span>` : "";
-  const name = it.unidentified ? `見知らぬ${SLOT_LABEL[it.slot]}（未鑑定）` : it.name;
-  const mark = (!it.unidentified && it.proc) ? `<span class="mark">〔${PROC_MARK[it.proc]}〕</span>` : "";
-  return `${pre}${name}${mark}`;
+  // 未鑑定の品の name は、見えている部分だけの名前（G6）。発動効果は基のものなので、名品（枠しか見えない）のときだけ伏せる。
+  const mark = (it.proc && !(it.unidentified && it.unique)) ? `<span class="mark">〔${PROC_MARK[it.proc]}〕</span>` : "";
+  return `${pre}${visibleShort(it)}${mark}`;
 }
 /** 装備・荷物のカード一覧。武器/防具/遺物の持ち替えは非戦闘なら無償、戦闘中は確認のうえ一手消費（v0.135.0）。
  *  戻り値＝一手消費したら true（ループを抜けて呼び元＝charScreen が turnPass する）。 */
@@ -8286,7 +8336,7 @@ async function gearSheet(ch: Character): Promise<boolean> {
     for (const sl of eqSlots) {
       const it = ch.equipment[sl];
       const body = it
-        ? `<div class="nm">${nameWithSigils(it, true)}</div><div class="sub">${it.unidentified ? "正体不明――装備中" : itemPower(it)}</div>`
+        ? `<div class="nm">${nameWithSigils(it, true)}</div><div class="sub">${visiblePower(it)}</div>`
         : `<div class="nm" style="color:var(--tx-dim)">（空き）</div><div class="sub">迷宮で拾った${SLOT_LABEL[sl]}を着けられる</div>`;
       cells.push({ html: `<span class="chip ${GEAR_SLOT_CLS[sl]}">${SLOT_LABEL[sl]}</span>${body}` });
     }
@@ -8298,12 +8348,12 @@ async function gearSheet(ch: Character): Promise<boolean> {
     // 拾った武具（荷物の中＝未装備）。タップで装備／捨てる。これまで売却画面でしか見えなかったのを荷物として可視化。
     const bag = ch.gearBag ?? [];
     for (const g of bag) {
-      cells.push({ html: `<span class="chip ${GEAR_SLOT_CLS[g.slot]}">武具(${SLOT_LABEL[g.slot]})</span><div class="nm">${nameWithSigils(g, false)}</div><div class="sub">${g.unidentified ? "正体不明――装備で分かる" : itemPower(g)}</div>` });
+      cells.push({ html: `<span class="chip ${GEAR_SLOT_CLS[g.slot]}">武具(${SLOT_LABEL[g.slot]})</span><div class="nm">${nameWithSigils(g, false)}</div><div class="sub">${visiblePower(g)}</div>` });
     }
     const lo = activeLoadout(ch);
     const loNames = lo.map((k) => spellByKey(k)?.name ?? k).join("、");
     const lead = (ch.spells.length ? `構え ${lo.length}/${LOADOUT_CAP}：${loNames || "なし"}\n` : "") +
-      "★=装備中／？=未鑑定／〔…〕=発動効果。装備枠＝着け替え／薬＝使う・捨てる（街）／武具＝装備・置く。\n" +
+      "★=装備中／？=未鑑定（鑑定するまで身につけられない）／〔…〕=発動効果。装備枠＝着け替え／薬＝使う・捨てる（街）／武具＝装備・置く。\n" +
       "武器・防具・遺物は戦闘中も持ち替えられるが一手かかる（敵が動く）。術の構えは安全な間合いでのみ。";
     const i = await chooseGrid({
       title: `装備・荷物 ── 荷物 ${packUsed(ch)}/${packCapacity(ch)} 枠`,
@@ -8318,6 +8368,35 @@ async function gearSheet(ch: Character): Promise<boolean> {
   return false;
 }
 
+/** 荷物の中の未鑑定の品。できるのは「巻物で鑑定する」（巻物があれば）と「置いていく」だけ（G5・設計書 §9.2）。
+ *  巻物を読むと、潜行中は一手かかる（下部の『持ち物』から読むのと同じ）。戻り値＝一手消費したら true。 */
+async function manageUnidentified(ch: Character, item: Item): Promise<boolean> {
+  busy = true;
+  const idTome = (ch.inventory ?? []).find((s) => s.qty > 0 && consumableByKey(s.key)?.use.identify);
+  const inDive = (mode === "dive" || mode === "raid") && !!floor;
+  const r = await sheet({
+    text: `荷物の中の${SLOT_LABEL[item.slot]}：${visibleLabel(item)}\n鑑定するまで、身につけられない（街の奇物堂か、鑑定の巻物）。`,
+    meta: "荷物 ── 未鑑定の品",
+    options: [...(idTome ? [`巻物で鑑定する${inDive ? "（一手かかる）" : ""}`] : []), "置いていく（捨てる）", "戻る"],
+  });
+  const pick = idTome ? r.pick : r.pick + 1; // 1=巻物で鑑定 2=置いていく 3=戻る にそろえる
+  let spent = false;
+  if (pick === 1 && idTome) {
+    const msg = await useIdScroll(ch, item);
+    if (msg !== null) {
+      consumeOne(ch, idTome.key); sfx("consume");
+      log(`${consumableByKey(idTome.key)?.name} を使った（${msg}）。`, "warn");
+      save(); spent = inDive;
+    }
+  } else if (pick === 2) {
+    const idx = (ch.gearBag ?? []).indexOf(item);
+    if (idx >= 0) { ch.gearBag!.splice(idx, 1); log(`「${visibleLabel(item)}」を置いていった。`, "dim"); save(); }
+  }
+  busy = false;
+  updateStatus();
+  return spent;
+}
+
 /** その ItemSlot が「戦闘中は一手コスト」の対象か＝武器/防具/遺物のみ。鞄(bag)は容量スロットで戦闘無関係＝常に無償。 */
 function isCombatGearSlot(slot: ItemSlot): boolean { return slot === "weapon" || slot === "armor" || slot === "relic"; }
 
@@ -8327,9 +8406,9 @@ function isCombatGearSlot(slot: ItemSlot): boolean { return slot === "weapon" ||
 async function manageBagGear(ch: Character, item: Item): Promise<boolean> {
   busy = true;
   const combat = inCombatNow() && isCombatGearSlot(item.slot);
-  const label = item.unidentified ? `見知らぬ${SLOT_LABEL[item.slot]}（未鑑定）` : `${item.name}（${itemPower(item)}）`;
+  if (!canEquip(item)) return manageUnidentified(ch, item); // 未鑑定＝「装備する」を出さない（G5）
   const r = await sheet({
-    text: `荷物の中の${SLOT_LABEL[item.slot]}：${label}${item.unidentified ? "\n（装備すれば正体が分かる）" : ""}`
+    text: `荷物の中の${SLOT_LABEL[item.slot]}：${visibleLabel(item)}`
       + (combat ? "\n※戦闘中――持ち替えると一手かかる（敵が動く）。" : ""),
     meta: "荷物 ── 武具",
     options: ["装備する", "置いていく（捨てる）", "戻る"],
@@ -8344,20 +8423,19 @@ async function manageBagGear(ch: Character, item: Item): Promise<boolean> {
     }
     const idx = (ch.gearBag ?? []).indexOf(item);
     if (idx < 0) return false;
-    ch.gearBag!.splice(idx, 1); // 先に荷物から取り出す（容量の二重計上を避ける）
-    const cur = ch.equipment[item.slot];
-    item.unidentified = false; // 装備で鑑定
-    ch.equipment[item.slot] = item;
+    const { ok, prev: cur } = equipItem(world, item);
+    if (!ok) return false;
+    ch.gearBag!.splice(idx, 1); // 荷物から取り出す（外した品を入れる前に＝容量の二重計上を避ける）
     sfx("equip");
     log(`${item.name} を装備した（${itemPower(item)}）。${combat ? "――一手かけた。" : ""}`);
     if (item.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
-    if (cur) { (ch.gearBag ??= []).push(cur); log(`外した「${itemLabel(cur)}」は荷物へ。`, "dim"); }
+    if (cur) { (ch.gearBag ??= []).push(cur); log(`外した「${visibleLabel(cur)}」は荷物へ。`, "dim"); }
     save();
     updateStatus(); // 装備変更を HUD に反映（槍⇔剣の踏み込みボタン表示など）
     return combat;
   } else if (r.pick === 2) {
     const idx = (ch.gearBag ?? []).indexOf(item);
-    if (idx >= 0) { ch.gearBag!.splice(idx, 1); log(`「${itemLabel(item)}」を置いていった。`, "dim"); save(); }
+    if (idx >= 0) { ch.gearBag!.splice(idx, 1); log(`「${visibleLabel(item)}」を置いていった。`, "dim"); save(); }
   }
   updateStatus(); // 装備変更を HUD に反映（槍⇔剣の踏み込みボタン表示など）
   return false;
@@ -8372,14 +8450,15 @@ async function swapSlot(ch: Character, slot: ItemSlot): Promise<boolean> {
   const combat = inCombatNow() && isCombatGearSlot(slot);
   const bag = (ch.gearBag ??= []);
   const cur = ch.equipment[slot] ?? null;
-  const matches = bag.map((it, idx) => ({ it, idx })).filter((o) => o.it.slot === slot);
+  const matches = bag.map((it, idx) => ({ it, idx })).filter((o) => o.it.slot === slot && canEquip(o.it)); // 未鑑定の品は並べない（G5）
   if (!matches.length && !cur) {
-    await sheet({ text: `袋に${SLOT_LABEL[slot]}がない。迷宮で拾うと、ここで着け替えられる。`, meta: `装備 ── ${SLOT_LABEL[slot]}`, options: ["閉じる"] });
+    const unid = bag.some((it) => it.slot === slot && !canEquip(it));
+    await sheet({ text: unid ? `袋の${SLOT_LABEL[slot]}は、どれも未鑑定だ。鑑定するまで身につけられない（奇物堂か、鑑定の巻物）。` : `袋に${SLOT_LABEL[slot]}がない。迷宮で拾うと、ここで着け替えられる。`, meta: `装備 ── ${SLOT_LABEL[slot]}`, options: ["閉じる"] });
     busy = false; return false;
   }
-  const cells = matches.map((o) => ({ html: `<span class="chip ${GEAR_SLOT_CLS[slot]}">${SLOT_LABEL[slot]}</span><div class="nm">${itemLabel(o.it)}</div>` }));
+  const cells = matches.map((o) => ({ html: `<span class="chip ${GEAR_SLOT_CLS[slot]}">${SLOT_LABEL[slot]}</span><div class="nm">${visibleLabel(o.it)}</div>` }));
   if (cur) cells.push({ html: `<div class="nm" style="color:var(--tx-dim)">外して袋へしまう</div>` });
-  const lead = (cur ? `今の${SLOT_LABEL[slot]}：${itemLabel(cur)}` : `今は${SLOT_LABEL[slot]}を着けていない。`)
+  const lead = (cur ? `今の${SLOT_LABEL[slot]}：${visibleLabel(cur)}` : `今は${SLOT_LABEL[slot]}を着けていない。`)
     + (combat ? "\n※戦闘中――持ち替えると一手かかる（敵が動く）。" : "");
   const i = await chooseGrid({ title: `${SLOT_LABEL[slot]}を換える`, lead, cells, cancel: "やめる", cols: 1 });
   busy = false;
@@ -8392,8 +8471,7 @@ async function swapSlot(ch: Character, slot: ItemSlot): Promise<boolean> {
   }
   if (i < matches.length) {
     const chosen = matches[i];
-    chosen.it.unidentified = false; // 装備＝鑑定（拾い物フローと同じ）
-    ch.equipment[slot] = chosen.it;
+    if (!equipItem(world, chosen.it).ok) return false;
     bag.splice(chosen.idx, 1);
     if (cur) bag.push(cur);
     sfx("equip");
@@ -8401,7 +8479,7 @@ async function swapSlot(ch: Character, slot: ItemSlot): Promise<boolean> {
     if (chosen.it.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
   } else {
     if (!cur) return false;
-    bag.push(cur); ch.equipment[slot] = null;
+    unequipItem(world, slot); bag.push(cur);
     sfx("equip");
     log(`${cur.name} を外して袋にしまった。${combat ? "――一手かけた。" : ""}`, "dim");
   }
@@ -8425,8 +8503,8 @@ async function useOrDropConsumable(ch: Character, key: string) {
     } else if (isCombatConsumable(def)) {
       await sheet({ text: "ここで使うものではない。潜ってから役に立つ。", options: ["わかった"] });
     } else {
-      const msg = applyConsumable(ch, key); consumeOne(ch, key); sfx("consume");
-      log(`${def?.name} を使った（${msg}）。`, "dim"); updateStatus(); save();
+      const msg = def?.use.identify ? await useIdScroll(ch) : applyConsumable(ch, key);
+      if (msg !== null) { consumeOne(ch, key); sfx("consume"); log(`${def?.name} を使った（${msg}）。`, "dim"); updateStatus(); save(); }
     }
   } else if (a.pick === 2) {
     consumeOne(ch, key); log(`${def?.name} を捨てた。`, "dim"); save();
@@ -8460,7 +8538,7 @@ async function spellCodex(ch: Character) {
 }
 
 // 依頼の達成条件を一行で明示する（ステータス画面／ギルド board 共用）。目標深度・回収対象を data から導出。
-/** 納品系（fetch/contraband）の「袋のこの品が納品対象か」判定。fetch＝指定スロット／contraband＝未鑑定の異物。 */
+/** 納品系（fetch/contraband）の「袋のこの品が納品対象か」判定。fetch＝指定スロット／contraband＝未鑑定の品（正体の知れぬ品）。 */
 function questItemMatch(q: Quest, it: Item): boolean {
   if (q.kind === "contraband") return !!it.unidentified; // 密売＝正体の知れぬ品（スロット不問）
   return it.slot === q.targetKind; // fetch＝指定スロット
@@ -8497,7 +8575,7 @@ function questConditionLine(q: Quest): string {
     }
     case "contraband": {
       const have = (world.current?.gearBag ?? []).filter((it) => it.unidentified).length;
-      return `〔${Math.min(have, q.need ?? 1)}/${q.need ?? 1}〕未鑑定の異物を鑑定せず故買屋へ密売する`;
+      return `〔${Math.min(have, q.need ?? 1)}/${q.need ?? 1}〕正体の知れぬ品を鑑定せず故買屋へ密売する`;
     }
     default:
       return q.desc || "（条件不明）";

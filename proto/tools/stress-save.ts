@@ -9,7 +9,10 @@ import {
 import { genFloor, planMonsters, resolveMonsters, mapIdx } from "../src/dungeon.ts";
 import { maxHp } from "../src/progression.ts";
 import { makeRng } from "../src/rng.ts";
-import type { World, Character, Lineage, Fossil } from "../src/types.ts";
+import { appraisalFee, canEquip, enchantUp, identify, itemPower, visibleLabel, visiblePower, visibleShort, visibleValue } from "../src/items.ts";
+import { equipItem, identifyOwned, unequipItem } from "../src/armory.ts";
+import { armorReduce, meleeDmg } from "../src/progression.ts";
+import type { World, Character, Lineage, Fossil, Item } from "../src/types.ts";
 
 let FAIL = 0, CHECKS = 0;
 const problems: string[] = [];
@@ -147,6 +150,64 @@ console.log(`  旧セーブ退行 done (${CHECKS} checks, ${FAIL} fail)`);
   ok((m.keepsakes as any[]).every((k) => k.story === undefined), `legacy keepsake: story が落ちていない（本文重複）`);
 }
 console.log(`  レガシー keepsake done (${CHECKS} checks, ${FAIL} fail)`);
+
+// 3. 段階2（2a）の G8：知らない銘のキー・知らない基の名前の品を持つ世界で、移行・表示・装備・鑑定・打ち直しが例外を出さない。
+//    保存された数字（攻撃・軽減）はそのまま使い、表に無いからといって作り直さない（docs/stage-2-items-design.md §1 の G8）。
+{
+  const ODD = (): Item[] => [
+    { id: "g8a", slot: "weapon", name: "切れ味の良い長剣+1", baseName: "長剣", affix: "sharp", enchant: 1, dmg: 5 },                        // 段階1の数字の銘
+    { id: "g8b", slot: "weapon", name: "何かを帯びた長剣", baseName: "長剣", affix: "warrior", dmg: 4, unidentified: true },                 // 知らない銘の未鑑定
+    { id: "g8c", slot: "armor", name: "幻の鎧", baseName: "幻の鎧", reduce: 5, affix: "push", exposurePerTurn: 0.02, unidentified: true },     // 知らない基
+    { id: "g8d", slot: "weapon", name: "名無しの槍", reach: 2, dmg: 3 } as unknown as Item,                                                   // baseName の無い超旧形
+    { id: "g8e", slot: "relic", name: "謎の石", baseName: "謎の石", relic: "nope", proc: "nope" } as unknown as Item,                          // 知らない遺物・発動効果
+    { id: "g8f", slot: "bag", name: "底なしの袋", baseName: "底なしの袋", capacity: 3, affix: "nope", enchant: 2 },                             // 鞄に銘と強化（今の規則では作れない形）
+    { id: "g8g", slot: "armor", name: "ただならぬ気配の防具", baseName: "幻の名品", unique: "mw_unknown", reduce: 2, unidentified: true },     // 知らない名品（表は 2c）
+  ];
+  for (let seed = 1; seed <= 12; seed++) {
+    const base = buildRichWorld(seed * 17 + 3);
+    createCharacter(base, "奇品持ち", "wanderer", { relation: "none" });
+    const c = clone(base);
+    const odd = ODD();
+    c.current.equipment = { weapon: odd[0], armor: null, relic: odd[4], bag: odd[5] };
+    c.current.gearBag = [odd[1], odd[2], odd[3], odd[6]];
+    c.stashGear = ODD().map((it) => ({ ...it, id: it.id + "s" }));
+    const tag = `G8 s${seed}`;
+    let m: World;
+    try { m = migrateWorld(c); } catch (e: any) { bad(`${tag}: migrate で throw: ${e.message}`); continue; }
+    assertValid(tag, m);
+    const ch = m.current!;
+    const all = [...Object.values(ch.equipment).filter((x): x is Item => !!x), ...(ch.gearBag ?? []), ...(m.stashGear ?? [])];
+    ok(all.length === 14, `${tag}: 品が消えた・増えた（${all.length}）`);
+    for (const it of all) {
+      try {
+        const dmg = it.dmg, reduce = it.reduce, cap = it.capacity;
+        for (const f of [visibleLabel, visiblePower, visibleShort, itemPower]) ok(typeof f(it) === "string", `${tag}: ${it.id} の表示が文字列でない`);
+        ok(fin(visibleValue(it)) && fin(appraisalFee(it)), `${tag}: ${it.id} の売値・鑑定料が数でない`);
+        ok(typeof canEquip(it) === "boolean", `${tag}: ${it.id} canEquip`);
+        const up = enchantUp(it);
+        ok(up === null || (up.baseName === it.baseName && fin(up.dmg ?? 0)), `${tag}: ${it.id} の打ち直しが、表に無い品を作った`);
+        ok(it.dmg === dmg && it.reduce === reduce && it.capacity === cap, `${tag}: ${it.id} の保存された数字が変わった`);
+      } catch (e: any) { bad(`${tag}: ${it.id} で throw: ${e.message}`); }
+    }
+    try {
+      ok(fin(maxHp(ch)) && fin(meleeDmg(ch)) && fin(armorReduce(ch)), `${tag}: 派生値が数でない`);
+      for (const it of [...(ch.gearBag ?? [])]) { // 鑑定して装備し、外す（知らない品でも、世界が壊れない）
+        const was = !!it.unidentified;
+        ok(!was || (!equipItem(m, it).ok && identifyOwned(m, it) && !it.unidentified), `${tag}: ${it.id} 未鑑定の品を装備できた・鑑定できない`);
+        const r = equipItem(m, it);
+        ok(r.ok && ch.equipment[it.slot] === it, `${tag}: ${it.id} を装備できない`);
+        ok(fin(maxHp(ch)) && fin(meleeDmg(ch)) && fin(armorReduce(ch)), `${tag}: ${it.id} を着けると派生値が数でない`);
+        ok(unequipItem(m, it.slot) === it, `${tag}: ${it.id} を外せない`);
+        if (r.prev) equipItem(m, r.prev);
+      }
+      identify(ch.gearBag![0]);
+    } catch (e: any) { bad(`${tag}: 装備・鑑定で throw: ${e.message}`); }
+    const again = migrateWorld(clone(m));
+    ok(JSON.stringify(migrateWorld(clone(again))) === JSON.stringify(again), `${tag}: migrate が冪等でない`);
+    assertOperable(tag, m);
+  }
+}
+console.log(`  知らない銘・基の品 done (${CHECKS} checks, ${FAIL} fail)`);
 
 // 4. 完全に空/壊れた World（web の try/catch は別途。ここはエンジン migrate の最低保証）
 for (const broken of [{}, { generation: 1 }, { current: {} }, { tracked: [{ id: "x", name: "y", source: "seeded", arcType: "doom" }] }] as any[]) {

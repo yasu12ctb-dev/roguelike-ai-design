@@ -172,11 +172,11 @@ export function generateOffers(world: World, ch: Character, rng: Rng, limit: num
           rewardGold: f.laidDepth * 8 + 20, status: "active", issuedGeneration: world.generation, // reclaim(×6+12)より厚い＝グレー割増
         });
       }
-      // ② 密売（contraband）：未鑑定の異物を N 点、鑑定せずに故買屋へ＝納品（fetch）の闇の鏡。
+      // ② 密売（contraband）：未鑑定の品（正体の知れぬ品）を N 点、鑑定せずに故買屋へ＝納品（fetch）の闇の鏡。
       if (!held.some((q) => q.kind === "contraband") && !offers.some((q) => q.kind === "contraband")) {
         const need = 1 + rng.int(2); // 1..2
         const t = fillQuest(pickTmpl(tmpl, "contraband", rng),
-          { title: `曰くつきの品を${need}点`, desc: `深みで拾った異物を${need}点、鑑定せずに持ってこい。見なかったことにするのが作法だ。` },
+          { title: `曰くつきの品を${need}点`, desc: `深みで拾った正体の知れぬ品を${need}点、鑑定せずに持ってこい。見なかったことにするのが作法だ。` },
           { count: need, depth: Math.max(3, ch.level) });
         grey.push({
           id: qid(), kind: "contraband", source: src, targetKind: "unidentified", need,

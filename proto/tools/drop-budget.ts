@@ -13,6 +13,7 @@ import { rollItem } from "../src/items.ts";
 import { makeRng, type Rng } from "../src/rng.ts";
 import { packFloor, unpackFloor } from "../src/save-format.ts";
 import { newWorld } from "../src/world.ts";
+import type { Item } from "../src/types.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let checks = 0, fails = 0;
@@ -103,6 +104,26 @@ for (const depth of [3, 14, 30, 50]) {
   const f = genFloor(worldAt(depth), depth), g = unpackFloor(JSON.parse(JSON.stringify(packFloor(f))));
   const drops = (x: typeof f) => { const rng = makeRng(9); return JSON.stringify(Array.from({ length: 40 }, () => x.monsters.map((m) => rollKillGear(x, m, rng, fresh())?.name ?? "")).flat()); };
   ok(drops(f) === drops(g), `I17 深度${depth}: 保存して開き直すと落ち方が変わる`);
+}
+// ---------- 段階2（2a）G3：loot.ts の3関数から出る武器と防具は、必ず銘か強化を持つ（秘宝は別枠） ----------
+{
+  let seenGear = 0, bare = "";
+  const look = (it: Item | null | undefined, where: string) => {
+    if (!it || (it.slot !== "weapon" && it.slot !== "armor")) return;
+    seenGear++;
+    if (!it.affix && !it.enchant && !bare) bare = `${where}: ${it.name}`;
+  };
+  for (let depth = 1; depth <= 50; depth++) {
+    const rng = makeRng(0x63000000 + depth), trail = fresh();
+    for (let i = 0; i < 300; i++) {
+      look(rollKillGear({ depth, spawned: 3 }, { native: true }, rng, trail), `討伐 深度${depth}`);
+      for (const boss of ["area", "gate", "elite"] as const) look(rollBossGear(depth, boss, rng, trail).gear, `${boss} 深度${depth}`);
+      trail.floors = 3; // 救済の箱（必ず武具）も通す
+      const c = rollChest<string, string>(depth, rng, trail, { keepsake: () => null, story: () => null });
+      if (c.kind === "gear") look(c.item, `宝箱 深度${depth}`);
+    }
+  }
+  ok(seenGear > 20000 && !bare, `G3 落ちる武器と防具に、無銘・無強化の品がある（${seenGear} 個を検査）: ${bare}`);
 }
 // ---------- 空振りの救済（1d）：D1〜D8 ----------
 const BOSSES = ["area", "gate", "elite"] as const;
@@ -209,6 +230,8 @@ const files = (d: string): string[] => readdirSync(d).flatMap((n) => { const p =
 const marks: Record<string, number> = {}, rolls: Record<string, number> = {};
 // 空振りの救済（1d）：数の入れ物と、保存する項目と、階の記憶の作り直しも、出現をぜんぶ拾って表と照合する
 const floorsAt: Record<string, number> = {}, dryAt: Record<string, number> = {}, trails: Record<string, number> = {}, passes: Record<string, number> = {}, caches: Record<string, number> = {};
+// 段階2（2a）の G5：装備へ書く箇所と、未鑑定の旗へ書く箇所も、出現をぜんぶ拾って表と照合する（docs/stage-2-items-design.md §3.4）
+const equips: Record<string, number> = {}, unids: Record<string, number> = {}, byNames: Record<string, number> = {};
 const TRAIL_ARG: Record<string, number> = { rollKillGear: 3, rollBossGear: 3, rollChest: 2, rollKillLoot: 1 }; // 入れ物を受け取る引数の位置
 let stepIn = "";
 for (const path of files(join(ROOT, "src"))) {
@@ -229,6 +252,18 @@ for (const path of files(join(ROOT, "src"))) {
       }
     }
     if (ts.isIdentifier(n) && n.text === "floorCache" && writes(n)) add(caches, n);
+    { const k = nameKind(n, "unidentified"); if (k && k !== "読む") add(unids, n, ` ${k}`); }
+    // 装備の入れ物：ドット記法（ch.equipment）と、文字列のキー（ch["equipment"]・ch[`equipment`]）の両方を拾う。
+    // 追えないもの＝別名の先・分割代入・式で組み立てたキー（自動では追っていない。別名は数だけ表に載せる）。
+    const viaKey = ts.isElementAccessExpression(n) && (ts.isStringLiteral(n.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(n.argumentExpression)) && n.argumentExpression.text === "equipment";
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "itemByName") add(byNames, n); // 名前から品を作り直す箇所（亡骸の品の経路だけ）
+    if ((ts.isPropertyAccessExpression(n) && n.name.text === "equipment") || viaKey) { // 枠への書き込み・入れ物ごとの差し替え・別名（別名の先は追えないので、別名そのものを数える）
+      const p = n.parent, slot = (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === n;
+      if (slot && writes(p)) add(equips, n, " 枠へ書く");
+      else if (!slot && writes(n)) add(equips, n, " 入れ物ごと書く");
+      else if (ts.isVariableDeclaration(p) && p.initializer === n) add(equips, n, " 別名");
+      else if (ts.isCallExpression(p) && p.arguments.includes(n) && /^Object\.assign$/.test(p.expression.getText(sf))) add(equips, n, " Object.assign");
+    }
     if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text in TRAIL_ARG) {
       const a = n.arguments[TRAIL_ARG[n.expression.text]];
       const form = !a ? "なし" : ts.isIdentifier(a) ? a.text : ts.isObjectLiteralExpression(a) && a.properties.every((x) => ts.isPropertyAssignment(x) && ts.isNumericLiteral(x.initializer)) ? "その場で作った入れ物" : "その他";
@@ -246,14 +281,16 @@ const MARKS = {
   "src/dungeon.ts genFloor 読む": 1,     // spawned を数える
   "src/loot.ts rollKillGear 型": 1, "src/loot.ts rollKillGear 読む": 1,
   "src/web/main.ts （関数の外） 読む": 3, // E2E の口 killGearCount（印のある個体を探す・印を外した写しを作る）と killNativeWith（印のある個体を探す）
+  "src/golden.ts gLoot 書く": 1, "src/item-check.ts （関数の外） 書く": 1, // 検査（量の指紋と、抽選の品の検査が、印のある個体を渡す）
 };
 ok(same(marks, MARKS), `I17 native の出現が表と違う: ${JSON.stringify(marks)}`);
 const ROLLS = {
   "src/loot.ts rollKillGear rollItem": 1, "src/loot.ts rollBossGear rollItem": 1, "src/loot.ts rollBossGear rollArtifact": 1, "src/loot.ts rollChest rollArtifact": 1, "src/loot.ts rollChest rollItem": 2, // 宝箱の武具と、空振りの救済
   "src/web/main.ts questBoard rollArtifact": 1, // 大命の褒賞
-  "src/web/main.ts oddmentsBuy rollItem": 3,    // 奇物堂の品
+  "src/web/main.ts oddmentsBuy rollItem": 1,    // 奇物堂の品（3つを1つの式で引く）
   "src/web/main.ts raidKill rollItem": 1,     // 街の防衛戦
-  "src/golden.ts gItems rollItem": 1, "src/item-check.ts （関数の外） rollItem": 1, // 検査
+  "src/web/main.ts idTestGear rollItem": 1,   // 鑑定 E2E の口（未鑑定の品を、本物の抽選から引く）
+  "src/golden.ts gItems rollItem": 2, "src/item-check.ts （関数の外） rollItem": 8, // 検査
 };
 ok(same(rolls, ROLLS), `I16 武具を抽選する箇所が表と違う: ${JSON.stringify(rolls)}`);
 // D1・D9：本体の入れ物は、本物の経路の抽選へそのまま渡す。floors に書くのは resetFloorMemory と enterFloor だけ
@@ -269,6 +306,8 @@ const PASSES = {
   "src/web/main.ts chestScene rollChest ← gearTrail": 1, "src/web/main.ts rewardKill rollBossGear ← gearTrail": 1, "src/web/main.ts rewardKill rollKillLoot ← gearTrail": 1,
   "src/web/main.ts rollKillLoot rollKillGear ← trail": 1,                 // 受け取った入れ物をそのまま渡す
   "src/web/main.ts （関数の外） rollKillLoot ← その場で作った入れ物": 1, // E2E の口 killGearCount（率を測るだけ。本体に触れない）
+  "src/golden.ts gLoot rollKillGear ← trail": 1, "src/golden.ts gLoot rollBossGear ← trail": 1, "src/golden.ts gLoot rollChest ← trail": 1, // 検査（自前の入れ物）
+  "src/item-check.ts （関数の外） rollKillGear ← trail": 1, "src/item-check.ts （関数の外） rollBossGear ← trail": 1, "src/item-check.ts （関数の外） rollChest ← trail": 1,
 };
 ok(same(passes, PASSES), `D9 抽選へ渡す入れ物の形が表と違う: ${JSON.stringify(passes)}`);
 const FLOORS = {
@@ -276,6 +315,7 @@ const FLOORS = {
   "src/web/main.ts （関数の外） 書く": 2, // 入れ物の宣言と、E2E の口がその場で作る入れ物
   "src/web/main.ts resetFloorMemory 書く": 1, "src/web/main.ts enterFloor 書く": 1,
   "src/web/main.ts saveDive 読む": 1, "src/web/main.ts parkPortal 読む": 1, "src/web/main.ts （関数の外） 読む": 1,
+  "src/golden.ts gLoot 書く": 2, "src/golden.ts gLoot 読む": 2, "src/item-check.ts （関数の外） 書く": 2, // 検査（自前の入れ物）
 };
 ok(same(floorsAt, FLOORS), `D9 floors の出現が表と違う: ${JSON.stringify(floorsAt)}`);
 ok(stepIn === "!cached && !abyss", `D2 続いた階数を増やす箇所が、初めて入った通常の階の分岐の中にない: ${stepIn}`);
@@ -283,6 +323,33 @@ ok(stepIn === "!cached && !abyss", `D2 続いた階数を増やす箇所が、�
 const DRY = { "src/save-format.ts （関数の外） 型": 1, "src/web/main.ts saveDive 書く": 1, "src/web/main.ts parkPortal 書く": 1, "src/web/main.ts resumeDive 読む": 1 };
 ok(same(dryAt, DRY), `D5 dryFloors の出現が表と違う: ${JSON.stringify(dryAt)}`);
 // D6：階の記憶を作り直すのは resetFloorMemory だけ（数も必ず一緒に決まる）
+// ---------- 段階2（2a）G5：装備へ書くのは armory.ts だけ。未鑑定の旗を立てるのは抽選だけ・下ろすのは鑑定だけ ----------
+// 名前から品を作り直す（itemByName）のは、亡骸の品の経路（2d で来歴ごと移す）と検査だけ。試験用の入口は forgeItem だけを使う
+// ＝「長剣+1」のような合成名を渡しても、強化つきの品を作れない（強化は引数で渡す）。
+const BYNAMES = {
+  "src/item-check.ts （関数の外）": 2,            // 検査（合成名の往復一致・未知の名前は null）
+  "src/items.ts backfillWeaponClass": 1,         // 旧い記録の品に、基の間合い・薙ぎを引き当てる（baseName が無いときだけ）
+  "src/web/main.ts setupEchoBoard": 1, "src/web/main.ts pickFloorEcho": 1, "src/web/main.ts echoGuardTake": 1, // 残響の守り手の遺品（亡骸の品の名前から）
+  "src/web/main.ts smithLore": 1, "src/web/main.ts characterCreation": 1, "src/web/main.ts foreWeaponClass": 1, // 先代の武器（亡骸の品の名前から）
+  "src/web/main.ts fossilScene": 2,              // 亡骸から品を受け取る
+};
+ok(same(byNames, BYNAMES), `G7 名前から品を作り直す箇所が表と違う: ${JSON.stringify(byNames)}`);
+const EQUIPS = {
+  "src/armory.ts equipItem 枠へ書く": 1, "src/armory.ts unequipItem 枠へ書く": 1,
+  "src/world.ts migrateWorld 入れ物ごと書く": 1, // 装備の入れ物が無い旧い記録の穴埋め（空の枠）
+  "src/web/main.ts enterFloor 別名": 1,         // 階へ入ったときの秘宝の効果を読むだけ（eq?.relic／eq?.armor）
+};
+ok(same(equips, EQUIPS), `G5 装備へ書く箇所が表と違う: ${JSON.stringify(equips)}`);
+const UNIDS = {
+  "src/types.ts （関数の外） 型": 1,
+  "src/items.ts conceal 書く": 1,     // 抽選だけが立てる
+  "src/items.ts identify 書く": 1,    // 鑑定だけが下ろす
+  "src/items.ts visiblePart 書く": 2, // 表示用の写し（見えている部分だけの品）。世界へは入らない
+  "src/item-check.ts （関数の外） 書く": 2, // 検査（知らない銘・知らない基の品）
+  "src/quests.ts generateOffers 書く": 1,   // 密売の依頼が求める品の条件（品そのものではない）
+  "src/golden.ts gLoot 型": 1,             // 検査（量の指紋が読む項目の型）
+};
+ok(same(unids, UNIDS), `G5 未鑑定の旗へ書く箇所が表と違う: ${JSON.stringify(unids)}`);
 ok(same(caches, { "src/web/main.ts resetFloorMemory": 1 }), `D6 階の記憶 floorCache へ代入する箇所が表と違う: ${JSON.stringify(caches)}`);
 
 if (process.argv.includes("--table")) for (const r of rows) console.log(`深度${String(r.depth).padStart(2)} 合計 ${r.total.toFixed(2)}（討伐 ${r.kill.toFixed(2)} 宝箱 ${r.chestGear.toFixed(2)} 秘宝 ${r.chestRelic.toFixed(2)} 中ボス ${r.elite.toFixed(2)}）／別枠 ${r.fixed} ＋秘宝 ${r.fixedRelic.toFixed(2)}`);

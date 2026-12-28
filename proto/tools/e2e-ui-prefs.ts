@@ -58,8 +58,8 @@ function agedWorld(loaded = false): string {
   ch.spells = SPELLS.map((s) => s.key); ch.loadout = ch.spells.slice(0, 10);
   ch.exposure = 0.62; ch.xp = 120;
   // 終盤想定の実装備（性能説明つきラベルなら数行に伸びる長さ＝要約が短名であることの検査面）
-  ch.equipment.weapon = forgeItem("薙刀", "keen", 2)!;   // 鋭利な薙刀+2（攻＋5・薙ぎ払い…）
-  ch.equipment.armor = forgeItem("鎖帷子", "fine", 1)!;  // 業物の鎖帷子+1（被ダメ−3）
+  ch.equipment.weapon = forgeItem("薙刀", "firstcut", 2)!; // 初太刀の薙刀+2（攻＋4・薙ぎ払い…）＝段階2の銘（数字を足さない）
+  ch.equipment.armor = forgeItem("鎖帷子", "foresee", 1)!; // 見切りの鎖帷子+1（被ダメ−3）
   ch.equipment.relic = itemByName("不死鳥の灰")!;        // （一度だけ致死を耐える）
   ch.equipment.bag = itemByName("探索者の背嚢")!;        // （持てる量＋5）
   if (loaded) {

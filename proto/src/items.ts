@@ -1,7 +1,8 @@
-// 装備アイテム（4-11F④・4-11E）。武器=攻撃+ / 防具=被ダメ- / 遺物=パッシブ。異物=未鑑定。
-// ★ルートシステム（H&S 収集）＝3要素モデル「銘(affix) × 基(base) × 強化(+N)」。
-//   値は fromTemplate で最終値に焼き込む＝progression.ts / itemValue は無改修で自動波及（二重計算しない）。
-// 効果の適用は progression.ts（派生値）と web/main.ts（盤面）。ここは定義と抽選・表示のみ。
+// 装備アイテム（4-16D・docs/stage-2-items-design.md）。武器=攻撃+ / 防具=被ダメ- / 遺物=パッシブ。
+// ★品の三要素「銘(affix) × 基(base) × 強化(+N)」。銘は数字を足さない（挙動を表す。G1）。数字を伸ばすのは強化だけ。
+//   値は fromTemplate で最終値に焼き込む＝progression.ts は無改修で波及する。
+// 未鑑定で出るのは、銘つきの品と名品だけ（G4）。未鑑定の品は装備できず（G5）、name は見えている部分だけの名前になっている（G6）。
+// 効果の適用は progression.ts（派生値）と web/main.ts（盤面）。銘の効き目の量と結線は 2b（gear-effects.ts）。ここは定義と抽選・鑑定・表示。
 
 import type { Rng } from "./rng.ts";
 import type { Character, Item, ItemSlot } from "./types.ts";
@@ -21,8 +22,9 @@ export function grantConsumable(ch: Character, key: string, capacity: number): b
 interface Template {
   slot: ItemSlot; name: string; minDepth: number;
   dmg?: number; reduce?: number; relic?: Item["relic"]; proc?: Item["proc"]; capacity?: number; reach?: number; sweep?: boolean; exposurePerTurn?: number;
-  oddity?: boolean; // 異物（必ず未鑑定）
+  oddity?: boolean; // 異物＝蝕む基。基の名前は見えるので、未鑑定にはならない（段階2）
   exclusive?: boolean; // 秘宝＝通常の宝箱/討伐/店頭抽選には出さない。深層レアドロップ／統治者の大命の褒賞でのみ入手（2026-07-03）。
+  granted?: boolean;   // 抽選にも秘宝の抽選にも出ない基。決まった場面で渡すだけ（奉献の聖遺物）
 }
 
 // 実装の正。新装備はここに足すだけで宝箱/ボスドロップに乗る（銘・+N は自動で付与される）。
@@ -119,167 +121,233 @@ const TEMPLATES: Template[] = [
   { slot: "relic",  name: "時詠みの懐中時計", minDepth: 20, relic: "timeslip", exclusive: true }, // 被弾を低確率で完全回避
   { slot: "relic",  name: "探査の水晶",   minDepth: 20, relic: "farsight", exclusive: true }, // 進入時に地図/宝/化石を開示
   { slot: "relic",  name: "金蔓の指輪",   minDepth: 20, relic: "goldvein", exposurePerTurn: 0.02, exclusive: true }, // 拾う金貨大幅増
+  // ── 渡すだけの基（granted）＝どの抽選にも出ない。奉献の試練で佩用を選んだときに forgeItem で作る（4-13D・G5）。
+  { slot: "relic",  name: "奉献の聖遺物", minDepth: 50, relic: "calm", granted: true },
 ];
+const TEMPLATE_BY_NAME = new Map(TEMPLATES.map((t) => [t.name, t]));
 
 /** 秘宝（exclusive）の基名一覧（スロット別）。web の深層レアドロップ／大命褒賞が forgeItem で直接出す。 */
 export function artifactBaseNames(slot?: ItemSlot): string[] {
-  return TEMPLATES.filter((t) => t.exclusive && (!slot || t.slot === slot)).map((t) => t.name);
+  return TEMPLATES.filter((t) => t.exclusive && !t.granted && (!slot || t.slot === slot)).map((t) => t.name);
 }
 
-// ---------- 銘(affix)＝品質接辞 ----------
-// 深蝕の正負はスロット非依存（蝕=深蝕+・浄=深蝕−・恵=深蝕なし）。命名トーンと exposureAdd の符号が一致。
-// 値は fromTemplate で基へ加算（dmgAdd/reduceAdd/capacityAdd）。slots で適用スロットを限定。
+// ---------- 銘(affix)＝挙動 ----------
+// 銘は数字を足さない（G1）。攻撃・軽減・持てる量は、基と強化だけで決まる。銘が持つ数は、蝕の銘の「装備中の深蝕」だけ。
+// 表は名前・類・対象・出はじめ・重みまで。効き目の量と発動源は 2b（gear-effects.ts）が持つ＝2a の時点では名前だけで挙動は無い。
+// 重みは 恵 6・浄 3・蝕 2（docs/stage-2-items-design.md §9.3・§10 の案 A）。「不動の」は段階2では作らない（案 B）。
 type AffixClass = "boon" | "corrupt" | "warding";
+// 武器クラス（挙動が根本から違う三択＝剣／槍〔reach:2〕／薙刀〔sweep〕）。ボスの早期解禁ゲートと、銘の対象に使う。
+export type WeaponClass = "melee" | "reach" | "sweep";
 export interface Affix {
   key: string; name: string; klass: AffixClass; slots: ItemSlot[]; minDepth: number; weight: number;
-  dmgAdd?: number; reduceAdd?: number; capacityAdd?: number; exposureAdd?: number;
+  classes?: WeaponClass[]; // 武器の種類の限定（未設定＝どの武器にも付く）
+  exposureAdd?: number;    // 蝕の銘＝装備中の毎ターン深蝕
 }
+const BOON = 6, WARD = 3, CORRUPT = 2;
 export const AFFIXES: Affix[] = [
-  // ── 恵(boon)：純正の正効果・深蝕なし。フレーバー豊富（リサーチ反映：Diablo の Sharp/Vicious/Glorious 等） ──
-  { key: "sharp",    name: "切れ味の良い", klass: "boon", slots: ["weapon"], minDepth: 1,  weight: 8, dmgAdd: 1 },
-  { key: "keen",     name: "鋭利な",       klass: "boon", slots: ["weapon"], minDepth: 3,  weight: 7, dmgAdd: 1 },
-  { key: "warrior",  name: "戦士の",       klass: "boon", slots: ["weapon"], minDepth: 2,  weight: 6, dmgAdd: 1 },
-  { key: "fine",     name: "業物の",       klass: "boon", slots: ["weapon"], minDepth: 8,  weight: 5, dmgAdd: 2 },
-  { key: "veteran",  name: "古強者の",     klass: "boon", slots: ["weapon"], minDepth: 10, weight: 4, dmgAdd: 2 },
-  { key: "flash",    name: "閃光の",       klass: "boon", slots: ["weapon"], minDepth: 12, weight: 4, dmgAdd: 2 },
-  { key: "master",   name: "達人の",       klass: "boon", slots: ["weapon"], minDepth: 14, weight: 3, dmgAdd: 2 },
-  { key: "kingly",   name: "王の",         klass: "boon", slots: ["weapon", "armor"], minDepth: 20, weight: 2, dmgAdd: 3, reduceAdd: 1 },
-  { key: "divine",   name: "神々の",       klass: "boon", slots: ["weapon", "armor"], minDepth: 24, weight: 2, dmgAdd: 3, reduceAdd: 2 },
-  { key: "sturdy",   name: "堅牢な",       klass: "boon", slots: ["armor"],  minDepth: 1,  weight: 8, reduceAdd: 1 },
-  { key: "knight",   name: "騎士の",       klass: "boon", slots: ["armor"],  minDepth: 6,  weight: 6, reduceAdd: 1 },
-  { key: "warden",   name: "守人の",       klass: "boon", slots: ["armor"],  minDepth: 4,  weight: 6, reduceAdd: 1 },
-  { key: "steel",    name: "鋼の",         klass: "boon", slots: ["armor"],  minDepth: 8,  weight: 5, reduceAdd: 1 },
-  { key: "heavy",    name: "重厚な",       klass: "boon", slots: ["armor"],  minDepth: 10, weight: 4, reduceAdd: 2 },
-  { key: "bulwark",  name: "鉄壁の",       klass: "boon", slots: ["armor"],  minDepth: 16, weight: 3, reduceAdd: 2 },
-  { key: "light",    name: "軽量の",       klass: "boon", slots: ["bag"], minDepth: 4, weight: 4, capacityAdd: 2 },
-  // ── 蝕(corrupt)：禍々しい銘＝威力大だが深蝕+（別枠の危険クラス・低頻度・未鑑定の賭け） ──
-  { key: "hungry",   name: "飢えた",   klass: "corrupt", slots: ["weapon"], minDepth: 6,  weight: 3, dmgAdd: 2, exposureAdd: 0.02 },
-  { key: "cursing",  name: "呪詛の",   klass: "corrupt", slots: ["weapon"], minDepth: 9,  weight: 3, dmgAdd: 2, exposureAdd: 0.025 },
-  { key: "hellfire", name: "業火の",   klass: "corrupt", slots: ["weapon", "armor"], minDepth: 12, weight: 2, dmgAdd: 3, reduceAdd: 2, exposureAdd: 0.03 },
-  { key: "abyssal",  name: "深淵の",   klass: "corrupt", slots: ["weapon"], minDepth: 18, weight: 2, dmgAdd: 3, exposureAdd: 0.03 },
-  { key: "devour",   name: "喰らう",   klass: "corrupt", slots: ["armor"],  minDepth: 10, weight: 2, reduceAdd: 2, exposureAdd: 0.03 },  // 効果高いが深蝕を帯びる防具
-  { key: "anguish",  name: "痛苦の",   klass: "corrupt", slots: ["armor", "weapon"], minDepth: 8, weight: 3, dmgAdd: 1, reduceAdd: 1, exposureAdd: 0.02 },
-  // ── 浄(warding)：聖的な銘＝深蝕−（武器・防具・遺物に跨る・正の対極） ──
-  { key: "absolve",  name: "浄罪の",   klass: "warding", slots: ["weapon"], minDepth: 5,  weight: 3, dmgAdd: 1, exposureAdd: -0.015 },  // 深蝕を軽減する武器
-  { key: "exorcise", name: "祓いの",   klass: "warding", slots: ["weapon"], minDepth: 9,  weight: 3, dmgAdd: 1, exposureAdd: -0.02 },
-  { key: "consecr",  name: "聖別の",   klass: "warding", slots: ["armor"],  minDepth: 5,  weight: 3, reduceAdd: 1, exposureAdd: -0.015 },
-  { key: "serene",   name: "静謐な",   klass: "warding", slots: ["armor", "relic"], minDepth: 4, weight: 4, exposureAdd: -0.02 },
-  { key: "guarding", name: "守りの",   klass: "warding", slots: ["relic", "armor"], minDepth: 7, weight: 3, reduceAdd: 1, exposureAdd: -0.01 },
+  // ── 武器 ──
+  { key: "push",     name: "押しの",   klass: "boon",    slots: ["weapon"], minDepth: 1, weight: BOON },
+  { key: "hunt",     name: "狩りの",   klass: "boon",    slots: ["weapon"], minDepth: 1, weight: BOON },
+  { key: "grit",     name: "粘りの",   klass: "boon",    slots: ["weapon"], minDepth: 1, weight: BOON },
+  { key: "flank",    name: "挟みの",   klass: "boon",    slots: ["weapon"], minDepth: 2, weight: BOON },
+  { key: "firstcut", name: "初太刀の", klass: "boon",    slots: ["weapon"], minDepth: 3, weight: BOON },
+  { key: "chase",    name: "追いの",   klass: "boon",    slots: ["weapon"], minDepth: 3, weight: BOON },
+  { key: "riposte",  name: "返しの",   klass: "boon",    slots: ["weapon"], minDepth: 4, weight: BOON, classes: ["melee"] },          // 受け流しは剣の動作
+  { key: "close",    name: "懐の",     klass: "boon",    slots: ["weapon"], minDepth: 4, weight: BOON, classes: ["reach", "sweep"] }, // 槍・薙刀の隣接
+  { key: "quell",    name: "鎮めの",   klass: "boon",    slots: ["weapon"], minDepth: 4, weight: BOON },
+  { key: "break",    name: "崩しの",   klass: "boon",    slots: ["weapon"], minDepth: 5, weight: BOON },
+  { key: "lunge",    name: "踏みの",   klass: "boon",    slots: ["weapon"], minDepth: 5, weight: BOON, classes: ["melee"] },          // 踏み込みは剣の動作
+  { key: "exorcise", name: "祓いの",   klass: "warding", slots: ["weapon"], minDepth: 5, weight: WARD },
+  { key: "hungry",   name: "飢えた",   klass: "corrupt", slots: ["weapon"], minDepth: 6, weight: CORRUPT, exposureAdd: 0.02 },
+  { key: "clear",    name: "澄みの",   klass: "warding", slots: ["weapon"], minDepth: 7, weight: WARD },
+  { key: "cursing",  name: "呪詛の",   klass: "corrupt", slots: ["weapon"], minDepth: 8, weight: CORRUPT, exposureAdd: 0.025 },
+  { key: "hellfire", name: "業火の",   klass: "corrupt", slots: ["weapon"], minDepth: 9, weight: CORRUPT, exposureAdd: 0.03 },
+  // ── 防具 ──
+  { key: "thorn",    name: "棘の",     klass: "boon",    slots: ["armor"],  minDepth: 1, weight: BOON },
+  { key: "guard",    name: "受けの",   klass: "boon",    slots: ["armor"],  minDepth: 2, weight: BOON },
+  { key: "nimble",   name: "身軽な",   klass: "boon",    slots: ["armor"],  minDepth: 3, weight: BOON },
+  { key: "foresee",  name: "見切りの", klass: "boon",    slots: ["armor"],  minDepth: 4, weight: BOON },
+  { key: "serene",   name: "静謐な",   klass: "warding", slots: ["armor"],  minDepth: 4, weight: WARD },
+  { key: "consecr",  name: "聖別の",   klass: "warding", slots: ["armor"],  minDepth: 5, weight: WARD },
+  { key: "devour",   name: "喰らう",   klass: "corrupt", slots: ["armor"],  minDepth: 8, weight: CORRUPT, exposureAdd: 0.03 },
 ];
 const AFFIX_BY_KEY = new Map(AFFIXES.map((a) => [a.key, a]));
 // 分解復元（itemByName）用＝名前の前方一致は「長い銘から」試す（銘が別の銘の前方部分でも誤爆しない）。
 const AFFIXES_BY_LEN = [...AFFIXES].sort((a, b) => b.name.length - a.name.length);
+/** 銘のキーから表の行を引く。知らないキーなら undefined（例外を出さない。G8）。 */
+export const affixByKey = (key: string | null | undefined): Affix | undefined => (key ? AFFIX_BY_KEY.get(key) : undefined);
+
+function weaponClass(t: Template): WeaponClass {
+  return t.sweep ? "sweep" : t.reach && t.reach >= 2 ? "reach" : "melee";
+}
+/** その銘が、その基に付くか。遺物と鞄・秘宝（名品の枠に載る品）・渡すだけの基には付かない（G2）。 */
+function affixFits(a: Affix, t: Template): boolean {
+  if (t.exclusive || t.granted || !a.slots.includes(t.slot)) return false;
+  return !a.classes || (t.slot === "weapon" && a.classes.includes(weaponClass(t)));
+}
 
 let n = 0;
 const iid = () => `it_${(++n).toString(36)}`;
 const round3 = (x: number) => Math.round(x * 1000) / 1000; // 深蝕の浮動小数ドリフト回避
 
-/** 強化(+N)の基ステ加算（武器=dmg+N、防具=reduce+ceil(N/2)）。 */
+/** 強化(+N)の基ステ加算（武器=dmg+N、防具=reduce+ceil(N/2)）。強化を持つのは武器と防具だけ（G2）。 */
+const enchantable = (slot: ItemSlot) => slot === "weapon" || slot === "armor";
 const enchantDmg = (slot: ItemSlot, n: number) => (slot === "weapon" ? n : 0);
 const enchantReduce = (slot: ItemSlot, n: number) => (slot === "armor" ? Math.ceil(n / 2) : 0);
 
-/** 基×銘×+N から Item を作る（値はここで最終値に焼く＝二重計算しない）。
- *  銘の加算はスロットに効くものだけ焼く（派生値＝武器dmg/防具reduce/鞄capacity しか読まない＝死に値を作らない）。
- *  exposure はどのスロットでも効く（equipExposure が全スロット合算）。 */
+/** 本当の名前（銘＋基＋強化）。知らない銘のキーは、銘なしの名前になる（G8）。 */
+function trueName(it: Pick<Item, "baseName" | "affix" | "enchant">): string {
+  return `${affixByKey(it.affix)?.name ?? ""}${it.baseName}${it.enchant ? `+${it.enchant}` : ""}`;
+}
+/** 未鑑定の間の名前＝見えている部分だけ（G6）。銘つきは基と強化、名品は枠。 */
+function hiddenName(it: Pick<Item, "slot" | "baseName" | "enchant" | "unique">): string {
+  return it.unique ? `ただならぬ気配の${SLOT_LABEL[it.slot]}` : `何かを帯びた${it.baseName}${it.enchant ? `+${it.enchant}` : ""}`;
+}
+
+/** 基×銘×+N から Item を作る（値はここで最終値に焼く＝二重計算しない）。銘の数字は入らない（G1）。
+ *  深蝕（exposurePerTurn）は、基（異物）と蝕の銘から決まる。 */
 function fromTemplate(t: Template, affix: Affix | null = null, enchant = 0): Item {
-  const dmg = (t.dmg ?? 0) + (t.slot === "weapon" ? (affix?.dmgAdd ?? 0) : 0) + enchantDmg(t.slot, enchant);
-  const reduce = (t.reduce ?? 0) + (t.slot === "armor" ? (affix?.reduceAdd ?? 0) : 0) + enchantReduce(t.slot, enchant);
-  const cap = (t.capacity ?? 0) + (t.slot === "bag" ? (affix?.capacityAdd ?? 0) : 0);
+  const enc = enchantable(t.slot) ? enchant : 0;
+  const dmg = (t.dmg ?? 0) + enchantDmg(t.slot, enc);
+  const reduce = (t.reduce ?? 0) + enchantReduce(t.slot, enc);
   const exp = round3((t.exposurePerTurn ?? 0) + (affix?.exposureAdd ?? 0));
-  const name = `${affix?.name ?? ""}${t.name}${enchant > 0 ? `+${enchant}` : ""}`;
-  const item: Item = { id: iid(), slot: t.slot, name, baseName: t.name };
+  const item: Item = { id: iid(), slot: t.slot, name: "", baseName: t.name };
   if (dmg) item.dmg = dmg;
   if (reduce) item.reduce = reduce;
   if (t.relic) item.relic = t.relic;
-  if (t.proc) item.proc = t.proc; // 発動効果は基テンプレ由来＝銘/+N と独立（往復で baseName から復元）
-  if (t.reach) item.reach = t.reach; // 射程（槍=2）も基テンプレ由来＝銘/+N と独立（proc と同じ流儀）
-  if (t.sweep) item.sweep = t.sweep; // 薙ぎ払い（薙刀）も基テンプレ由来＝銘/+N と独立（reach と同じ流儀）
-  if (cap) item.capacity = cap;
+  if (t.proc) item.proc = t.proc; // 発動効果は基テンプレ由来＝銘/+N と独立
+  if (t.reach) item.reach = t.reach; // 射程（槍=2）も基テンプレ由来
+  if (t.sweep) item.sweep = t.sweep; // 薙ぎ払い（薙刀）も基テンプレ由来
+  if (t.capacity) item.capacity = t.capacity;
   if (exp) item.exposurePerTurn = exp;
   if (affix) item.affix = affix.key;
-  if (enchant) item.enchant = enchant;
+  if (enc) item.enchant = enc;
+  item.name = trueName(item);
   return item;
 }
 
 /** 基(base)の一覧（名・スロット）。受理テスト（往復一致）や鋳造所量産の足場に使う。 */
-export function baseList(): { name: string; slot: ItemSlot }[] {
-  return TEMPLATES.map((t) => ({ name: t.name, slot: t.slot }));
+export function baseList(): { name: string; slot: ItemSlot; exclusive: boolean; granted: boolean }[] {
+  return TEMPLATES.map((t) => ({ name: t.name, slot: t.slot, exclusive: !!t.exclusive, granted: !!t.granted }));
+}
+/** その基に付けられる銘のキー（付かない基なら空）。 */
+export function affixKeysFor(baseName: string): string[] {
+  const t = TEMPLATE_BY_NAME.get(baseName);
+  return t ? AFFIXES.filter((a) => affixFits(a, t)).map((a) => a.key) : [];
 }
 
-/** 基名＋銘key＋強化度から Item を再構成（打ち直し・テスト・継承で使う）。基が無ければ null。 */
+/** （基・銘・強化）から品を作るただ1つの関数（G7）。鑑定済みで返す。
+ *  基が無い・知らない銘のキー・その基に付かない銘なら null。遺物と鞄の強化は 0 として扱う（G2）。 */
 export function forgeItem(baseName: string, affixKey: string | null, enchant = 0): Item | null {
-  const t = TEMPLATES.find((tt) => tt.name === baseName);
+  const t = TEMPLATE_BY_NAME.get(baseName);
   if (!t) return null;
-  const a = affixKey ? AFFIX_BY_KEY.get(affixKey) ?? null : null;
-  return fromTemplate(t, a, enchant);
+  let a: Affix | null = null;
+  if (affixKey) {
+    a = AFFIX_BY_KEY.get(affixKey) ?? null;
+    if (!a || !affixFits(a, t)) return null;
+  }
+  return fromTemplate(t, a, Math.max(0, Math.floor(enchant)));
 }
 
-/** 名前から装備を復元（鑑定済み）。継承で先代の武器を奪還する／化石 gearTags の往復に使う（4-11E）。
+/** 名前から装備を復元（鑑定済み）。読むだけの判定（先代の武器の種類・鍛冶の話）と、段階2dで移す亡骸の品の経路が使う。
  *  合成名「銘＋基＋"+N"」を分解：末尾+Nを剥がし→基単独一致→だめなら既知の銘を長い順に前方一致で剥がす。
- *  テンプレに無い名（聖遺物・既定装備名）なら null（呼び出し側で形質化）。 */
+ *  テンプレに無い名（既定装備名）なら null（呼び出し側で形質化）。 */
 export function itemByName(name: string): Item | null {
   let core = name, enchant = 0;
   const m = name.match(/\+(\d+)$/);
   if (m) { enchant = parseInt(m[1], 10); core = name.slice(0, name.length - m[0].length); }
-  // (1) 銘なしで基に一致するか（旧セーブの無銘名もここで復元）
-  let t = TEMPLATES.find((tt) => tt.name === core);
+  // (1) 銘なしで基に一致するか
+  const t = TEMPLATE_BY_NAME.get(core);
   if (t) return fromTemplate(t, null, enchant);
   // (2) 銘を長い順に前方一致で剥がし、残りを基に照合
   for (const a of AFFIXES_BY_LEN) {
     if (!core.startsWith(a.name)) continue;
-    const baseName = core.slice(a.name.length);
-    const tt = TEMPLATES.find((x) => x.name === baseName && a.slots.includes(x.slot));
-    if (tt) return fromTemplate(tt, a, enchant);
+    const tt = TEMPLATE_BY_NAME.get(core.slice(a.name.length));
+    if (tt && affixFits(a, tt)) return fromTemplate(tt, a, enchant);
   }
   return null;
 }
 
 /** 旧セーブ移行：保存された武器 Item に reach/sweep（武器クラスのフラグ）が欠けていれば baseName（無ければ name）から再導出して補完。
- *  v0.124（槍 reach:2）／v0.127（薙刀 sweep）より前のセーブに入っていた武器は当該フラグを持たず、槍/薙刀として機能しない
- *  （距離2へ突けず前進・貫通なし／薙ぎ払いなし）不具合の修正。冪等（既にどちらか設定済みなら触らない）・武器以外は no-op。 */
+ *  冪等（既にどちらか設定済みなら触らない）・武器以外は no-op。 */
 export function backfillWeaponClass(it: Item): void {
   if (it.slot !== "weapon" || it.reach !== undefined || it.sweep !== undefined) return;
-  const t = it.baseName ? TEMPLATES.find((tt) => tt.name === it.baseName) : undefined;
+  const t = it.baseName ? TEMPLATE_BY_NAME.get(it.baseName) : undefined;
   const src: { reach?: number; sweep?: boolean } | null = t ?? (it.name ? itemByName(it.name) : null); // baseName で引けなければ name から復元を試みる（超旧 Item）
   if (!src) return;
   if (src.reach) it.reach = src.reach;
   if (src.sweep) it.sweep = src.sweep;
 }
 
-/** 強化(+N)を1段上げた新 Item を返す（武具屋の打ち直し）。武器/防具のみ意味を持つ。失敗で null。 */
+/** 強化(+N)を1段上げた新 Item を返す（武具屋の打ち直し）。武器/防具のみ意味を持つ。
+ *  名品であること・来歴・刻銘の印を保つ（G7）。基か銘が表に無い品は打ち直せない（null。数字を勝手に作り直さない＝G8）。 */
 export function enchantUp(it: Item): Item | null {
-  const baseName = it.baseName ?? null;
-  const affixKey = it.affix ?? null;
-  const m = it.name.match(/\+(\d+)$/);
-  const cur = it.enchant ?? (m ? parseInt(m[1], 10) : 0);
-  if (baseName) return forgeItem(baseName, affixKey, cur + 1);
-  // 旧 Item（構造フィールド無し）＝名前から復元してから+1
-  const re = itemByName(it.name);
-  if (!re || !re.baseName) return null;
-  return forgeItem(re.baseName, re.affix ?? null, (re.enchant ?? 0) + 1);
+  if (!it.baseName || !enchantable(it.slot)) return null;
+  const up = forgeItem(it.baseName, it.affix ?? null, (it.enchant ?? 0) + 1);
+  if (!up) return null;
+  if (it.unique) up.unique = it.unique;
+  if (it.engraved) up.engraved = true;
+  if (it.history) up.history = it.history.map((h) => ({ ...h }));
+  return up;
 }
 
-/** 深度に応じた銘・+N を抽選して付与（rollItem/rollItemOfSlot 共用）。大半は無銘・+0。蝕は低頻度。 */
-function rollAffix(slot: ItemSlot, depth: number, rng: Rng, opts: { boss?: boolean } = {}): Affix | null {
-  const aChance = Math.min(0.5, 0.15 + depth * 0.02) + (opts.boss ? 0.2 : 0);
-  if (rng.next() >= aChance) return null;
-  const pool = AFFIXES.filter((a) => a.slots.includes(slot) && a.minDepth <= depth);
+// ---------- 鑑定（docs/stage-2-items-design.md §4.1・§9.2） ----------
+/** 装備できるか。未鑑定の品は装備できない（G5）。 */
+export const canEquip = (it: Item): boolean => !it.unidentified;
+
+/** 未鑑定にする（作るときだけ）。隠すものが無い品（銘が無く名品でもない）は、鑑定済みのまま返す（G4）。 */
+function conceal(it: Item): Item {
+  if (!it.affix && !it.unique) return it;
+  it.unidentified = true;
+  it.name = hiddenName(it);
+  return it;
+}
+/** 鑑定済みにし、伏せていた name を本当の名前へ戻す。未鑑定の旗を下ろすのは、ここだけ。鑑定したなら true。 */
+export function identify(it: Item): boolean {
+  if (!it.unidentified) return false;
+  delete it.unidentified;
+  it.name = trueName(it);
+  return true;
+}
+/** 見えている部分だけの品（G6）。鑑定済みならその品そのもの。銘つきは、同じ基・同じ強化の銘なしの品。名品は枠だけ。
+ *  隠れた部分（どの銘か・どの名品か）だけが違う2つの品は、ここから先の名前・説明・売値が同じになる。 */
+function visiblePart(it: Item): Item {
+  if (!it.unidentified) return it;
+  if (it.unique) return { id: it.id, slot: it.slot, name: it.name, baseName: "", unidentified: true };
+  const twin = forgeItem(it.baseName, null, it.enchant ?? 0);
+  if (twin) return { ...twin, id: it.id, name: it.name, unidentified: true };
+  const { affix: _a, exposurePerTurn: _x, ...rest } = it; // 知らない基（G8）＝保存された数字のまま、銘と深蝕だけを伏せる
+  return rest;
+}
+
+// ---------- 抽選（docs/stage-2-items-design.md §9.1） ----------
+export const AFFIX_CHANCE = 0.5;          // 落ちる武器・防具が銘つきになる率
+export const AFFIX_CHANCE_BOSS = 0.7;     // 主・関所・中ボス・街の防衛戦
+export const AFFIX_ENCHANT_CHANCE = 0.25; // 銘つきに、強化も付く率（銘なしは必ず強化が付く）
+
+/** その基に付く銘を、深度で絞って重みで1つ引く。候補が無ければ null。 */
+function rollAffix(t: Template, depth: number, rng: Rng): Affix | null {
+  const pool = AFFIXES.filter((a) => a.minDepth <= depth && affixFits(a, t));
   if (!pool.length) return null;
   const total = pool.reduce((s, a) => s + a.weight, 0);
   let r = rng.next() * total;
   for (const a of pool) { r -= a.weight; if (r <= 0) return a; }
   return pool[pool.length - 1];
 }
-function rollEnchant(slot: ItemSlot, depth: number, rng: Rng, opts: { boss?: boolean } = {}): number {
-  if (slot !== "weapon" && slot !== "armor") return 0; // +N は武器/防具のみ
-  const eChance = Math.min(0.4, depth * 0.02) + (opts.boss ? 0.15 : 0);
-  if (rng.next() >= eChance) return 0;
-  return 1 + rng.int(1 + Math.floor(depth / 12) + (opts.boss ? 1 : 0)); // 深いほど高+N
+/** 強化の大きさ（現行の式のまま）。深度12未満の通常の抽選は +1、主・関所・中ボスは +1〜+2。 */
+const enchantSize = (depth: number, rng: Rng, boss: boolean) => 1 + rng.int(1 + Math.floor(depth / 12) + (boss ? 1 : 0));
+
+/** 基から、落ちる品を作る。武器と防具は必ず銘か強化を持つ（G3）。遺物と鞄は基そのもの（G2）。銘つきは未鑑定（G4）。 */
+function rollGear(t: Template, depth: number, rng: Rng, opts: { boss?: boolean; affixed?: boolean }): Item {
+  if (!enchantable(t.slot) || t.exclusive || t.granted) return fromTemplate(t);
+  const want = opts.affixed || rng.next() < (opts.boss ? AFFIX_CHANCE_BOSS : AFFIX_CHANCE);
+  const affix = want ? rollAffix(t, depth, rng) : null;
+  const enchant = !affix || rng.next() < AFFIX_ENCHANT_CHANCE ? enchantSize(depth, rng, !!opts.boss) : 0;
+  return conceal(fromTemplate(t, affix, enchant));
 }
 
 // 基抽選の深度加重（H&S＝深いほど上位基が出やすい／浅い基もゼロにはせず変異は残す）。
-// minDepth が現在深度に近い基ほど重い。0=従来の均等、大きいほど深度相応へ尖る。深淵帯では
-// 基の寄与より銘/+N が支配的ゆえ中庸で足りる（テストプレイ調整候補）。
+// minDepth が現在深度に近い基ほど重い。0=従来の均等、大きいほど深度相応へ尖る（テストプレイ調整候補）。
 const BASE_DEPTH_FALLOFF = 0.2;
 /** 解禁済み候補 src から、minDepth が現在深度に近い基ほど重く1つ引く（乱数は next() 1回＝均等版と同数）。 */
 function pickBaseByDepth(src: Template[], depth: number, rng: Rng): Template {
@@ -294,15 +362,10 @@ function pickBaseByDepth(src: Template[], depth: number, rng: Rng): Template {
   return src[src.length - 1];
 }
 
-// 武器クラス（挙動が根本から違う三択＝剣／槍〔reach:2〕／薙刀〔sweep〕）。ボスの早期解禁ゲートに使う。
-export type WeaponClass = "melee" | "reach" | "sweep";
-function weaponClass(t: Template): WeaponClass {
-  return t.sweep ? "sweep" : t.reach && t.reach >= 2 ? "reach" : "melee";
-}
 /** その深度で通常ドロップから手に入りうる武器クラスの集合（＝プレイヤーが既に扱える可能性のあるクラス）。 */
 function openWeaponClasses(depth: number): Set<WeaponClass> {
   const s = new Set<WeaponClass>();
-  for (const t of TEMPLATES) if (!t.exclusive && t.slot === "weapon" && t.minDepth <= depth) s.add(weaponClass(t));
+  for (const t of TEMPLATES) if (!t.exclusive && !t.granted && t.slot === "weapon" && t.minDepth <= depth) s.add(weaponClass(t));
   return s;
 }
 
@@ -310,7 +373,7 @@ function openWeaponClasses(depth: number): Set<WeaponClass> {
 export function weaponClassEntryDepth(): Record<WeaponClass, number> {
   const e: Record<WeaponClass, number> = { melee: Infinity, reach: Infinity, sweep: Infinity };
   for (const t of TEMPLATES) {
-    if (t.exclusive || t.slot !== "weapon") continue;
+    if (t.exclusive || t.granted || t.slot !== "weapon") continue;
     const k = weaponClass(t);
     if (t.minDepth < e[k]) e[k] = t.minDepth;
   }
@@ -324,13 +387,11 @@ export function itemWeaponClass(it: Item): WeaponClass | null {
 
 /** その深度・経路で抽選候補になる基テンプレ（＝ドロップ表）。rollItem と golden/検査が同じ1本を使う。
  *  ボスの早期解禁（depth+5）は「同じ武器クラスの上位品を少し早く見せる」装置であって、「まだ扱えない武器クラスの
- *  扉を開ける」装置ではない（v0.175.0＝#412 の穴。薙鎌の minDepth を 3→8 にしたのに、ボス経路は depth+5 で解禁する
- *  ため D3〜D7 の中ボス／奇物堂が薙刀クラスを配り続けていた＝入口を遅らせた意図が通っていなかった）。
- *  ＝そのクラスが depth で未解禁なら、その武器には +5 を適用しない。防具/遺物/鞄と、解禁済みクラスの上位品は従来どおり。 */
+ *  扉を開ける」装置ではない（v0.175.0）。＝そのクラスが depth で未解禁なら、その武器には +5 を適用しない。 */
 function dropTemplates(depth: number, boss: boolean): Template[] {
   const open = boss ? openWeaponClasses(depth) : null;
-  return TEMPLATES.filter((t) => { // 秘宝は通常ドロップに出さない
-    if (t.exclusive) return false;
+  return TEMPLATES.filter((t) => { // 秘宝と渡すだけの基は通常ドロップに出さない
+    if (t.exclusive || t.granted) return false;
     const bonus = boss && (t.slot !== "weapon" || open!.has(weaponClass(t))) ? 5 : 0;
     return t.minDepth <= depth + bonus;
   });
@@ -340,9 +401,11 @@ export function dropTableNames(depth: number, opts: { boss?: boolean } = {}): st
   return dropTemplates(depth, !!opts.boss).map((t) => t.name);
 }
 
-/** 深度に応じた装備を1つ抽選（銘・+N 込み）。ボスは上位寄り。蝕や一定確率で異物（未鑑定）。 */
-export function rollItem(depth: number, rng: Rng, opts: { boss?: boolean } = {}): Item {
-  const avail = dropTemplates(depth, !!opts.boss);
+/** 深度に応じた装備を1つ抽選（銘・+N 込み）。基の選び方とドロップ表は段階1のまま。ボスは上位寄り。
+ *  affixed＝奇物堂の棚。武器と防具だけから引き、必ず銘つき（＝未鑑定）で返す。 */
+export function rollItem(depth: number, rng: Rng, opts: { boss?: boolean; affixed?: boolean } = {}): Item {
+  let avail = dropTemplates(depth, !!opts.boss);
+  if (opts.affixed) avail = avail.filter((t) => enchantable(t.slot));
   const src = avail.length ? avail : [TEMPLATES[0]];
   let t: Template;
   if (opts.boss) {
@@ -351,25 +414,16 @@ export function rollItem(depth: number, rng: Rng, opts: { boss?: boolean } = {})
   } else {
     t = pickBaseByDepth(src, depth, rng); // 深度加重（深いほど上位基が出やすい）
   }
-  const affix = rollAffix(t.slot, depth, rng, opts);
-  const enchant = rollEnchant(t.slot, depth, rng, opts);
-  const item = fromTemplate(t, affix, enchant);
-  // 異物テンプレ・蝕の銘・一定確率で未鑑定（賭け）。
-  if (t.oddity || affix?.klass === "corrupt" || rng.next() < 0.18) item.unidentified = true;
-  return item;
+  return rollGear(t, depth, rng, opts);
 }
 
-/** 指定スロットの装備を1つ抽選（武具屋＝武器担当/防具担当の品揃え用。必ずそのスロットが並ぶ）。
- *  深度に合う候補が無ければ、そのスロットの最も浅いテンプレにフォールバック。鑑定済み相当（店頭は素性が見える）。 */
+/** 指定スロットの基を1つ抽選（武具屋＝武器担当/防具担当の品揃え用。必ずそのスロットが並ぶ）。
+ *  武具屋は無銘・無強化の基だけを売る（§10 の案 H）＝鑑定済み。深度に合う候補が無ければ、そのスロットの最も浅い基。 */
 export function rollItemOfSlot(depth: number, rng: Rng, slot: ItemSlot): Item {
-  const ofSlot = TEMPLATES.filter((t) => t.slot === slot && !t.exclusive); // 秘宝は店頭に並べない
+  const ofSlot = TEMPLATES.filter((t) => t.slot === slot && !t.exclusive && !t.granted); // 秘宝は店頭に並べない
   const avail = ofSlot.filter((t) => t.minDepth <= depth);
   const src = avail.length ? avail : [[...ofSlot].sort((a, b) => a.minDepth - b.minDepth)[0]];
-  const t = pickBaseByDepth(src, depth, rng); // 深度加重（深い街ほど上位基が並ぶ）
-  // 店頭は恵/浄の銘まで（蝕は異物堂の領分）。低確率で銘・+N が付く。
-  let affix = rollAffix(slot, depth, rng);
-  if (affix?.klass === "corrupt") affix = null;
-  return fromTemplate(t, affix, rollEnchant(slot, depth, rng));
+  return fromTemplate(pickBaseByDepth(src, depth, rng), null, 0); // 深度加重（深い街ほど上位基が並ぶ）
 }
 
 export const SLOT_LABEL: Record<ItemSlot, string> = { weapon: "武器", armor: "防具", relic: "遺物", bag: "鞄" };
@@ -380,14 +434,14 @@ export interface ConsumableDef {
   key: string; name: string; desc: string; price: number;
   minLevel?: number; // この等級未満では店頭に並ばない（深部向け上位品を序盤の棚に出さない）
   // 効果（web の applyConsumable が解釈）。exposure/healFrac＝街でも使える基本品。
-  // curePoison/atkBuff/armBuff/haste/throw＝戦術系（潜行中限定）。identify＝持ち物の未鑑定を見極める。
+  // curePoison/atkBuff/armBuff/haste/throw＝戦術系（潜行中限定）。identify＝持ち物の未鑑定を1つ見極める。
   use: {
     exposure?: number; healFrac?: number;
     curePoison?: boolean;  // 巡る毒（敵 venom）を中和（poisonTurns→0）
     atkBuff?: number;      // 近接強化を n 手（深蝕ゼロ＝術の clean 版・量は ATTACK_BUFF）
     armBuff?: number;      // 被ダメ軽減を n 手（量は ARMOR_BUFF）
     haste?: number;        // 疾走を n 手（離脱に）
-    identify?: boolean;    // 手持ちの未鑑定の装備をすべて鑑定
+    identify?: boolean;    // 手持ちの未鑑定の装備を1つ鑑定（1本で1品。§10 の案 G）
     // 投擲壺（v0.133.0）：手動照準で離れたマス（射程 THROW_RANGE）へ投げ、着弾3×3にAoE＋地形ハザードを残す。
     // 深蝕ゼロ＝術の業火床/凍霧（深蝕コスト）との住み分け＝「清いが有限」。web の throwConsumable/resolveThrow が解釈。
     throw?: {
@@ -409,7 +463,7 @@ export const CONSUMABLES: ConsumableDef[] = [
   // 戦術系（拡充・PR1）：NetHack 系譜の「アイテム使用の層」を厚く＝回復/除去の2系統だけだった穴を埋める。
   // すべて深蝕ゼロ＝術（深蝕コスト）に対する「清いが有限」の対。潜行中限定（街では空振り＝使用ガード）。
   { key: "antidote", name: "解毒の丸薬", desc: "巡る毒を中和する（潜行中）",                price: 14, minLevel: 6,  use: { curePoison: true } },
-  { key: "idscroll", name: "鑑定の巻物", desc: "手持ちの未鑑定の装備をすべて見極める",      price: 24, use: { identify: true } },
+  { key: "idscroll", name: "鑑定の巻物", desc: "手持ちの未鑑定の品を1つ見極める（潜行中も使える）",      price: 24, use: { identify: true } },
   { key: "firebomb", name: "火炎瓶",     desc: "離れたマスへ投げ、着弾を炎で焼き業火床を残す（投擲・潜行中）",   price: 28, minLevel: 8,  use: { throw: { kind: "fire", dmg: 8, turns: 4 } } },
   { key: "fury",     name: "戦狂いの薬", desc: "数手のあいだ近接が冴える（潜行中）",        price: 36, minLevel: 12, use: { atkBuff: 5 } },
   { key: "aegis",    name: "守魂の薬",   desc: "数手のあいだ受ける傷が和らぐ（潜行中）",    price: 36, minLevel: 12, use: { armBuff: 5 } },
@@ -438,38 +492,71 @@ const PROC_DESC: Record<NonNullable<Item["proc"]>, string> = {
   arc: "雷撃（別の敵へ連鎖・遠距離）", blast: "炎の範囲（半径2）", pierce: "貫通（直線の奥も打つ）", freeze: "凍結（範囲を無力化）", drain: "吸命（与ダメを回復）",
   reflectall: "反射結界（近接も遠距離も返す）", negate: "無効化（確率で一撃を0に）", hasten: "疾風（進入時ヘイスト）", adapt: "深淵順応（深蝕を大幅軽減）", purge: "浄化（被弾で深蝕を強く祓う）",
 };
-/** 効果の説明（鑑定済み前提）。 */
+/** 効果の説明（鑑定済み前提）。銘の挙動の説明は 2b で足す（2a の銘は名前だけ）。 */
 export function itemPower(it: Item): string {
   let s: string;
-  if (it.slot === "weapon") s = `攻＋${it.dmg}${it.reach && it.reach >= 2 ? "・十字2マス貫通（斜め・踏み込み不可）" : ""}${it.sweep ? "・薙ぎ払い（2マス先の横3マスを薙ぐ・十字4方向・隣接は死角）" : ""}${it.proc ? `・${PROC_DESC[it.proc]}` : ""}`;
-  else if (it.slot === "armor") s = `被ダメ−${it.reduce}${it.proc ? `・${PROC_DESC[it.proc]}` : ""}`;
-  else if (it.slot === "bag") s = `持てる量＋${it.capacity}`;
-  else s = it.relic ? RELIC_DESC[it.relic] : "遺物";
+  if (it.slot === "weapon") s = `攻＋${it.dmg ?? 0}${it.reach && it.reach >= 2 ? "・十字2マス貫通（斜め・踏み込み不可）" : ""}${it.sweep ? "・薙ぎ払い（2マス先の横3マスを薙ぐ・十字4方向・隣接は死角）" : ""}${it.proc ? `・${PROC_DESC[it.proc] ?? "発動効果"}` : ""}`;
+  else if (it.slot === "armor") s = `被ダメ−${it.reduce ?? 0}${it.proc ? `・${PROC_DESC[it.proc] ?? "発動効果"}` : ""}`;
+  else if (it.slot === "bag") s = `持てる量＋${it.capacity ?? 0}`;
+  else s = (it.relic && RELIC_DESC[it.relic]) || "遺物";
   if (it.exposurePerTurn) s += it.exposurePerTurn > 0 ? "・装備中わずかに深蝕＋" : "・装備中わずかに深蝕−";
   return s;
 }
 
-/** 一覧表示用ラベル（未鑑定は正体＝銘・+N・性能を伏せる＝情報リーク防止）。 */
-export function itemLabel(it: Item): string {
-  return it.unidentified ? `見知らぬ${SLOT_LABEL[it.slot]}（未鑑定）` : `${it.name}（${itemPower(it)}）`;
-}
+// ---------- 見えている部分だけから出す、名前・説明・売値・鑑定料（G6） ----------
+// 未鑑定の品を文字や数にする箇所は、必ずこの4つを通す。品の dmg・affix・exposurePerTurn を直接読まない。
 
-/** 要約表示用の短いラベル（銘・+N までで性能説明を出さない）。性能は詳細画面（装備・持ち物）で読む。
- *  未鑑定の伏せ方は itemLabel と同じ＝正体を漏らさない。 */
-export function itemShort(it: Item): string {
-  return it.unidentified ? `見知らぬ${SLOT_LABEL[it.slot]}（未鑑定）` : it.name;
+/** 一覧表示用ラベル。未鑑定の銘つきは「何かを帯びた長剣+1（攻＋3・未鑑定）」、名品は「ただならぬ気配の武器（未鑑定）」。 */
+export function visibleLabel(it: Item): string {
+  if (!it.unidentified) return `${it.name}（${itemPower(it)}）`;
+  return it.unique ? `${it.name}（未鑑定）` : `${it.name}（${itemPower(visiblePart(it))}・未鑑定）`;
+}
+/** 説明だけ（名前を別に出す画面用）。 */
+export function visiblePower(it: Item): string {
+  if (!it.unidentified) return itemPower(it);
+  return it.unique ? "正体不明――鑑定するまで身につけられない" : `${itemPower(visiblePart(it))}・未鑑定――鑑定するまで身につけられない`;
+}
+/** 要約表示用の短いラベル（名前と強化まで）。性能は詳細画面（装備・持ち物）で読む。 */
+export function visibleShort(it: Item): string {
+  return it.unidentified ? `${it.name}（未鑑定）` : it.name;
 }
 
 /** 金貨での価値（4-10G 経済）。売却額＝この値。購入は店側で割増する。
- *  dmg/reduce は銘・+N 込みの最終値なので、ここで再計算してはならない（二重計算防止）。 */
-export function itemValue(it: Item): number {
-  let v: number;
-  if (it.slot === "weapon") v = 6 + (it.dmg ?? 0) * 8;
-  else if (it.slot === "armor") v = 6 + (it.reduce ?? 0) * 8;
-  else if (it.slot === "bag") v = 8 + (it.capacity ?? 0) * 4; // 鞄
-  else v = 14; // 遺物
-  if (it.exposurePerTurn) v += it.exposurePerTurn > 0 ? 10 : 8; // 蝕=世界唯一の輸出品／浄=希少な守り＝ともに高値
-  if (it.affix) v += 6;                          // 銘入り（業物）はプレミアム
-  if (it.unidentified) v = Math.round(v * 0.7);  // 未鑑定は買い叩かれる
-  return v;
+ *  dmg/reduce は強化込みの最終値なので、ここで再計算してはならない（二重計算防止）。
+ *  未鑑定の品は、見えている部分だけから決める（銘つき＝基と強化／名品＝枠。G6）。
+ *  そのうえで買い叩かれる（UNIDENTIFIED_VALUE_MUL）＝奇物堂で買ってすぐ売っても得をしない。 */
+export function visibleValue(it: Item): number {
+  const v = visiblePart(it);
+  let g: number;
+  if (v.slot === "weapon") g = 6 + (v.dmg ?? 0) * 8;
+  else if (v.slot === "armor") g = 6 + (v.reduce ?? 0) * 8;
+  else if (v.slot === "bag") g = 8 + (v.capacity ?? 0) * 4; // 鞄
+  else g = 14; // 遺物
+  if (v.exposurePerTurn) g += v.exposurePerTurn > 0 ? 10 : 8; // 蝕=世界唯一の輸出品／浄=希少な守り＝ともに高値
+  if (v.affix) g += 6;                                         // 鑑定済みの銘入りはプレミアム（未鑑定では銘が見えないので乗らない）
+  if (it.unidentified) g = Math.round(g * UNIDENTIFIED_VALUE_MUL); // 正体の知れぬ品は買い叩かれる（同じ見え方なら同じ額）
+  return g;
+}
+
+/** 未鑑定の品の評価の倍率。見えている部分の評価に掛ける。 */
+export const UNIDENTIFIED_VALUE_MUL = 0.7;
+/** 装備の売値の倍率（武具屋＝確実・高値／迷宮の行商人＝便利・安値）。 */
+export const SMITH_SELL_MUL = 0.6, MERCHANT_SELL_MUL = 0.45;
+/** 装備の売値。 */
+export function sellPrice(it: Item, mul: number): number { return Math.max(1, Math.round(visibleValue(it) * mul)); }
+/** 奇物堂の棚の段階と値段。値段は一律＝どの銘かを値段から読ませない。
+ *  棚のどの品も、買ってすぐ売った額（鑑定してから売った額も）が、払った額を超えない（src/item-check.ts）。 */
+export function oddmentsTier(level: number): number { return Math.max(4, level + 1); }
+export function oddmentsPrice(tier: number): number { return 14 + tier * 3; }
+
+export const APPRAISE_FEE_AFFIX = 12;  // 奇物堂の鑑定料：銘つき（§10 の案 G）
+export const APPRAISE_FEE_UNIQUE = 30; // 同：名品
+/** 奇物堂の鑑定料。見えている部分（銘つきか名品か）だけで決まる定額（G6）。鑑定済みなら 0。 */
+export function appraisalFee(it: Item): number {
+  return !it.unidentified ? 0 : it.unique ? APPRAISE_FEE_UNIQUE : APPRAISE_FEE_AFFIX;
+}
+
+/** golden の指紋用：銘の表（キー・類・対象・出はじめ・重み・深蝕）。 */
+export function affixTableRows(): string[] {
+  return AFFIXES.map((a) => [a.key, a.name, a.klass, a.slots.join("+"), (a.classes ?? []).join("+"), a.minDepth, a.weight, Math.round((a.exposureAdd ?? 0) * 1000)].join("|"));
 }
