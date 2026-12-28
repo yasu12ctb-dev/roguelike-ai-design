@@ -8,7 +8,8 @@ import { equipItem, identifyOwned, unequipItem } from "./armory.ts";
 import {
   AFFIXES, AFFIX_CHANCE, AFFIX_CHANCE_BOSS, AFFIX_ENCHANT_CHANCE, APPRAISE_FEE_AFFIX, affixKeysFor, appraisalFee, baseList, canEquip,
   enchantUp, forgeItem, identify, itemByName, itemPower, itemWeaponClass, rollItem, rollItemOfSlot, visibleLabel, visiblePower,
-  visibleShort, visibleValue, weaponClassEntryDepth,
+  visibleShort, visibleValue, weaponClassEntryDepth, oddmentsPrice, oddmentsTier, sellPrice,
+  MERCHANT_SELL_MUL, SMITH_SELL_MUL, UNIDENTIFIED_VALUE_MUL,
 } from "./items.ts";
 import { rollBossGear, rollChest, rollKillGear } from "./loot.ts";
 import { makeRng } from "./rng.ts";
@@ -170,6 +171,30 @@ console.log("== 店の品揃え（§10 の案 H） ==");
   }
 }
 
+console.log("== 転売で得をしない（奇物堂で買う → 武具屋・行商人で売る。鑑定してから売っても） ==");
+{
+  // 棚の段階ごとに、本物の棚の抽選を2万回。値段は一律なので、見えている部分の評価がいちばん高い品でも、
+  // 売った額（鑑定するなら鑑定料も足した元手に対して）が払った額を超えてはならない。超えると、棚を開き直して金貨を増やせる。
+  let worstNow = -Infinity, worstKnown = -Infinity, seen = 0;
+  for (let level = 1; level <= 60; level++) {
+    const tier = oddmentsTier(level), price = oddmentsPrice(tier), rng = makeRng(0x2a400000 + level);
+    let now = -Infinity, known = -Infinity, at = "";
+    for (let i = 0; i < (level < 4 ? 20000 : 4000); i++) {
+      const it = rollItem(tier, rng, { boss: true, affixed: true }); seen++;
+      const first = it.name, a = Math.max(sellPrice(it, SMITH_SELL_MUL), sellPrice(it, MERCHANT_SELL_MUL)) - price;
+      const fee = appraisalFee(it); identify(it);
+      const b = Math.max(sellPrice(it, SMITH_SELL_MUL), sellPrice(it, MERCHANT_SELL_MUL)) - price - fee;
+      if (a > now) { now = a; at = first; }
+      if (b > known) known = b;
+    }
+    ok(now <= 0, "奇物堂で買った品を、そのまま売っても得をしない", `Lv${level}（段階${tier}・${price}金）: ${at} で ${now > 0 ? "+" : ""}${now}金`);
+    ok(known <= 0, "奇物堂で買った品を、奇物堂で鑑定してから売っても得をしない", `Lv${level}（段階${tier}・${price}金）: ${known > 0 ? "+" : ""}${known}金`);
+    worstNow = Math.max(worstNow, now); worstKnown = Math.max(worstKnown, known);
+  }
+  ok(oddmentsTier(1) === 4 && oddmentsTier(3) === 4 && oddmentsTier(4) === 5 && oddmentsPrice(4) === 26, "奇物堂の棚の段階と値段（Lv1〜3 は段階4・26金）");
+  console.log(`   棚の品 ${seen} 個。いちばん損が小さい品でも、そのまま売ると ${worstNow}金、鑑定してから売ると ${worstKnown}金`);
+}
+
 console.log("== G5 未鑑定の品は装備できない ==");
 {
   const world = { current: { equipment: { weapon: null, armor: null, relic: null, bag: null }, gearBag: [] as Item[] } } as unknown as World;
@@ -215,8 +240,8 @@ console.log("== G6 隠れた部分だけが違う品は、名前・説明・売�
       pairs++;
     }
     const plain = forgeItem(base, null, enc)!;
-    ok(visibleValue(first) === visibleValue(plain) && appraisalFee(first) === APPRAISE_FEE_AFFIX && appraisalFee(plain) === 0,
-      "G6 未鑑定の銘つきの売値は、同じ基・同じ強化の銘なしと同じ。鑑定料は定額", `${base}: ${visibleValue(first)} vs ${visibleValue(plain)}`);
+    ok(visibleValue(first) === Math.round(visibleValue(plain) * UNIDENTIFIED_VALUE_MUL) && appraisalFee(first) === APPRAISE_FEE_AFFIX && appraisalFee(plain) === 0,
+      "G6 未鑑定の銘つきの売値は、同じ基・同じ強化の銘なしの値を買い叩いた額（見えている部分だけで決まる）。鑑定料は定額", `${base}: ${visibleValue(first)} vs ${visibleValue(plain)}`);
     for (const f of [visibleLabel, visiblePower, visibleShort]) ok(!AFFIXES.some((a) => f(first).includes(a.name)), "G6 未鑑定の品の表示に、銘の名前が出ない", f(first));
   }
   // 蝕の銘＝隠れた深蝕が、説明にも売値にも出ない。鑑定すると出る。

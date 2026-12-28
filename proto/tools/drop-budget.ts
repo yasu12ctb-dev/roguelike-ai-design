@@ -231,7 +231,7 @@ const marks: Record<string, number> = {}, rolls: Record<string, number> = {};
 // 空振りの救済（1d）：数の入れ物と、保存する項目と、階の記憶の作り直しも、出現をぜんぶ拾って表と照合する
 const floorsAt: Record<string, number> = {}, dryAt: Record<string, number> = {}, trails: Record<string, number> = {}, passes: Record<string, number> = {}, caches: Record<string, number> = {};
 // 段階2（2a）の G5：装備へ書く箇所と、未鑑定の旗へ書く箇所も、出現をぜんぶ拾って表と照合する（docs/stage-2-items-design.md §3.4）
-const equips: Record<string, number> = {}, unids: Record<string, number> = {};
+const equips: Record<string, number> = {}, unids: Record<string, number> = {}, byNames: Record<string, number> = {};
 const TRAIL_ARG: Record<string, number> = { rollKillGear: 3, rollBossGear: 3, rollChest: 2, rollKillLoot: 1 }; // 入れ物を受け取る引数の位置
 let stepIn = "";
 for (const path of files(join(ROOT, "src"))) {
@@ -253,7 +253,11 @@ for (const path of files(join(ROOT, "src"))) {
     }
     if (ts.isIdentifier(n) && n.text === "floorCache" && writes(n)) add(caches, n);
     { const k = nameKind(n, "unidentified"); if (k && k !== "読む") add(unids, n, ` ${k}`); }
-    if (ts.isPropertyAccessExpression(n) && n.name.text === "equipment") { // 装備の入れ物：枠への書き込み・入れ物ごとの差し替え・別名（別名の先は追えないので、別名そのものを数える）
+    // 装備の入れ物：ドット記法（ch.equipment）と、文字列のキー（ch["equipment"]・ch[`equipment`]）の両方を拾う。
+    // 追えないもの＝別名の先・分割代入・式で組み立てたキー（自動では追っていない。別名は数だけ表に載せる）。
+    const viaKey = ts.isElementAccessExpression(n) && (ts.isStringLiteral(n.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(n.argumentExpression)) && n.argumentExpression.text === "equipment";
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "itemByName") add(byNames, n); // 名前から品を作り直す箇所（亡骸の品の経路だけ）
+    if ((ts.isPropertyAccessExpression(n) && n.name.text === "equipment") || viaKey) { // 枠への書き込み・入れ物ごとの差し替え・別名（別名の先は追えないので、別名そのものを数える）
       const p = n.parent, slot = (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === n;
       if (slot && writes(p)) add(equips, n, " 枠へ書く");
       else if (!slot && writes(n)) add(equips, n, " 入れ物ごと書く");
@@ -286,7 +290,7 @@ const ROLLS = {
   "src/web/main.ts oddmentsBuy rollItem": 1,    // 奇物堂の品（3つを1つの式で引く）
   "src/web/main.ts raidKill rollItem": 1,     // 街の防衛戦
   "src/web/main.ts idTestGear rollItem": 1,   // 鑑定 E2E の口（未鑑定の品を、本物の抽選から引く）
-  "src/golden.ts gItems rollItem": 2, "src/item-check.ts （関数の外） rollItem": 7, // 検査
+  "src/golden.ts gItems rollItem": 2, "src/item-check.ts （関数の外） rollItem": 8, // 検査
 };
 ok(same(rolls, ROLLS), `I16 武具を抽選する箇所が表と違う: ${JSON.stringify(rolls)}`);
 // D1・D9：本体の入れ物は、本物の経路の抽選へそのまま渡す。floors に書くのは resetFloorMemory と enterFloor だけ
@@ -320,6 +324,16 @@ const DRY = { "src/save-format.ts （関数の外） 型": 1, "src/web/main.ts s
 ok(same(dryAt, DRY), `D5 dryFloors の出現が表と違う: ${JSON.stringify(dryAt)}`);
 // D6：階の記憶を作り直すのは resetFloorMemory だけ（数も必ず一緒に決まる）
 // ---------- 段階2（2a）G5：装備へ書くのは armory.ts だけ。未鑑定の旗を立てるのは抽選だけ・下ろすのは鑑定だけ ----------
+// 名前から品を作り直す（itemByName）のは、亡骸の品の経路（2d で来歴ごと移す）と検査だけ。試験用の入口は forgeItem だけを使う
+// ＝「長剣+1」のような合成名を渡しても、強化つきの品を作れない（強化は引数で渡す）。
+const BYNAMES = {
+  "src/item-check.ts （関数の外）": 2,            // 検査（合成名の往復一致・未知の名前は null）
+  "src/items.ts backfillWeaponClass": 1,         // 旧い記録の品に、基の間合い・薙ぎを引き当てる（baseName が無いときだけ）
+  "src/web/main.ts setupEchoBoard": 1, "src/web/main.ts pickFloorEcho": 1, "src/web/main.ts echoGuardTake": 1, // 残響の守り手の遺品（亡骸の品の名前から）
+  "src/web/main.ts smithLore": 1, "src/web/main.ts characterCreation": 1, "src/web/main.ts foreWeaponClass": 1, // 先代の武器（亡骸の品の名前から）
+  "src/web/main.ts fossilScene": 2,              // 亡骸から品を受け取る
+};
+ok(same(byNames, BYNAMES), `G7 名前から品を作り直す箇所が表と違う: ${JSON.stringify(byNames)}`);
 const EQUIPS = {
   "src/armory.ts equipItem 枠へ書く": 1, "src/armory.ts unequipItem 枠へ書く": 1,
   "src/world.ts migrateWorld 入れ物ごと書く": 1, // 装備の入れ物が無い旧い記録の穴埋め（空の枠）

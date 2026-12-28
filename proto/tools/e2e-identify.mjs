@@ -199,6 +199,27 @@ const told = (await grown(before)).join(" / ");
 ok("奇物堂で鑑定すると、12金を払い、本当の名前と深蝕が見える", st.gold === 88 && st.bag.length === 1 && !st.bag[0].hidden && st.bag[0].name === "喰らう革鎧" && told.includes("喰らう革鎧") && told.includes("深蝕＋"), `金 ${st.gold} ${told.slice(0, 120)}`);
 await settle();
 
+// ---------- 転売：奇物堂で買ってすぐ武具屋で売っても、金貨は増えない（初回の実装検収の P1-01 の回帰） ----------
+// 値段は一律（Lv1〜3 は 26金）。見えている部分の評価がいちばん高い品（戦斧+2）が棚に出るまで開き直して、買って、売る。
+await settle(); await T("idReset", 26, 0); await T("idSeed", 781);
+let bought = null, reopened = 0;
+for (; reopened < 80 && !bought; reopened++) {
+  await T("idOpen", "oddmentsBuy"); await wait();
+  s = await sheet();
+  const i = s.buttons.findIndex((b) => /戦斧\+2/.test(b));
+  if (i < 0) { await tap(/^やめる$/); continue; }
+  bought = s.buttons[i];
+  await A.page.locator("#sheetButtons button").nth(i).click(); await wait();
+}
+await settle();
+st = await T("idState");
+ok("奇物堂の棚に、評価がいちばん高い品（戦斧+2）が 26金で出て、未鑑定のまま買える", !!bought && /／26金$/.test(bought) && st.gold === 0 && st.bag.length === 1 && st.bag[0].hidden, `${reopened} 回目: ${bought} 所持 ${st.gold}金 ${JSON.stringify(st.bag)}`);
+await T("idOpen", "smithSell"); await wait();
+const offer = (await sheet()).buttons[0];
+await A.page.locator("#sheetButtons button").first().click(); await wait(); await tap(/^売る$/); await settle();
+st = await T("idState");
+ok("買った品をすぐ武具屋で売っても、金貨は増えない（26金で買って、売ったあとは 26金より少ない）", st.bag.length === 0 && st.gold > 0 && st.gold < 26, `${offer} → 所持 ${st.gold}金`);
+
 // ---------- 装備中の品に、未鑑定の品が無い ----------
 st = await T("idState");
 ok("G5 ここまでの操作のあと、装備中の品に未鑑定が無い", st.equipped.length > 0 && st.equipped.every((e) => !e.hidden), JSON.stringify(st.equipped));

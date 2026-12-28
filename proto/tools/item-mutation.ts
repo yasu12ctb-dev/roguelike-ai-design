@@ -3,7 +3,8 @@
 // 狙った不変条件で落ちることを確かめる。作業ツリーは変えない。
 // 実行: node --experimental-strip-types tools/item-mutation.ts            （engine の分だけ。1分ほど）
 //       PW_CHROMIUM="..." node --experimental-strip-types tools/item-mutation.ts --e2e   （実ブラウザの分も。写しの中でビルドする）
-//       PW_CHROMIUM="..." node --experimental-strip-types tools/item-mutation.ts --e2e-only   （実ブラウザの分だけ。8分ほど）
+//       PW_CHROMIUM="..." node --experimental-strip-types tools/item-mutation.ts --e2e-only   （実ブラウザの分だけ。10分ほど）
+//       … --e2e --only=G6-f,P1-d   （項目を id で絞る）
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -58,7 +59,15 @@ const MUTS: Mut[] = [
   // ---------- 実ブラウザ（--e2e のときだけ） ----------
   { id: "G5-f", what: "拾い物の窓の選択肢を戻す（未鑑定でも「装備する」を出す）", run: E2E, expect: /❌ G5 .*未鑑定の品の拾い物の窓に「装備する」が無い/, edits: [[M, "  const wearable = canEquip(item);", "  const wearable = true;"]] },
   { id: "G5-g", what: "荷物の窓が、未鑑定でも「装備する」を出す", run: E2E, expect: /❌ G5 .*荷物の中の未鑑定の品の窓に「装備する」が無い/, edits: [[M, "  if (!canEquip(item)) return manageUnidentified(ch, item); // 未鑑定＝「装備する」を出さない（G5）\n", ""]] },
-  { id: "G6-f", what: "画面側の売値に、隠れた深蝕の加算を入れる", run: E2E, expect: /❌ G6 長剣\+1: 銘「押しの」と「飢えた」で、見える文字が全部同じ/, edits: [[M, "const sellGear = (it: Item, mul: number) => Math.max(1, Math.round(visibleValue(it) * mul));", "const sellGear = (it: Item, mul: number) => Math.max(1, Math.round((visibleValue(it) + (it.exposurePerTurn ? 10 : 0)) * mul));"]] },
+  { id: "G6-f", what: "画面側の売値に、隠れた深蝕の加算を入れる", run: E2E, expect: /❌ G6 長剣\+1: 銘「押しの」と「飢えた」で、見える文字が全部同じ/, edits: [[M, "const sellGear = sellPrice;", "const sellGear = (it: Item, mul: number) => Math.max(1, Math.round((visibleValue(it) + (it.exposurePerTurn ? 10 : 0)) * mul));"]] },
+  // ---------- 初回の実装検収（2026-12-28）の指摘 ----------
+  { id: "P1-a", what: "未鑑定の品の買い叩き（0.7倍）を無くす", run: ITEM, expect: /❌ 奇物堂で買った品を、そのまま売っても得をしない/, edits: [[I, "export const UNIDENTIFIED_VALUE_MUL = 0.7;", "export const UNIDENTIFIED_VALUE_MUL = 1;"]] },
+  { id: "P1-b", what: "武具屋の買取率を 0.6 から 0.9 へ上げる", run: ITEM, expect: /❌ 奇物堂で買った品を、そのまま売っても得をしない/, edits: [[I, "export const SMITH_SELL_MUL = 0.6, MERCHANT_SELL_MUL = 0.45;", "export const SMITH_SELL_MUL = 0.9, MERCHANT_SELL_MUL = 0.45;"]] },
+  { id: "P1-c", what: "奇物堂の値段を下げる（14+段階×3 → 4+段階×3）", run: ITEM, expect: /❌ 奇物堂で買った品を、そのまま売っても得をしない/, edits: [[I, "export function oddmentsPrice(tier: number): number { return 14 + tier * 3; }", "export function oddmentsPrice(tier: number): number { return 4 + tier * 3; }"]] },
+  { id: "P2-01", what: "試験用の入口に、名前から作り直す代替経路を戻す", run: DROP, expect: /❌ G7 名前から品を作り直す箇所が表と違う/, edits: [[M, "giveWeapon: (baseName: string) => { const it = forgeItem(baseName, null, 0);", "giveWeapon: (baseName: string) => { const it = forgeItem(baseName, null, 0) ?? itemByName(baseName);"]] },
+  { id: "P2-02a", what: "装備を、文字列のキーで直に書く（ch[\"equipment\"]）", run: DROP, expect: /❌ G5 装備へ書く箇所が表と違う/, edits: [[M, "  const wearable = canEquip(item);\n  const head =", '  const wearable = canEquip(item);\n  ch["equipment"][item.slot] = item;\n  const head =']] },
+  { id: "P2-02b", what: "装備を、テンプレート文字列のキーで直に書く（ch[`equipment`]）", run: DROP, expect: /❌ G5 装備へ書く箇所が表と違う/, edits: [[M, "  const wearable = canEquip(item);\n  const head =", "  const wearable = canEquip(item);\n  ch[`equipment`][item.slot] = item;\n  const head ="]] },
+  { id: "P1-d", what: "未鑑定の品の買い叩きを無くす（画面で買って売る）", run: E2E, expect: /❌ 買った品をすぐ武具屋で売っても、金貨は増えない/, edits: [[I, "export const UNIDENTIFIED_VALUE_MUL = 0.7;", "export const UNIDENTIFIED_VALUE_MUL = 1;"]] },
   { id: "G6-g", what: "未鑑定の品の name を、本当の名前のままにする（画面）", run: E2E, expect: /❌ G6 .*で、見える文字が全部同じ/, edits: [[I, "  it.name = hiddenName(it);\n  return it;", "  return it;"]] },
 ];
 
@@ -83,7 +92,8 @@ function run(m: Pick<Mut, "run" | "edits">): { code: number | null; out: string 
     return { code: r.status, out: r.stdout + r.stderr + (r.error ? `\n時間切れ・起動失敗: ${r.error.message}` : "") };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
-const muts = MUTS.filter((m) => (m.run === E2E ? withE2E : !onlyE2E));
+const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7).split(","); // 項目を id で絞る（例: --e2e --only=G6-f,P1-d）
+const muts = MUTS.filter((m) => (m.run === E2E ? withE2E : !onlyE2E) && (!only || only.includes(m.id)));
 let hits = 0, bases = 0;
 const runs = [...new Set(muts.map((m) => m.run))];
 for (const script of runs) {

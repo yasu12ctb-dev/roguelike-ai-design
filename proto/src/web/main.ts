@@ -21,7 +21,7 @@ import {
   DEPTH_SEAL_AT, ABYSS_DEPTH, RELIC_EXPOSURE_PER_TURN, RELIC_PURSUER_EVERY, RELIC_PURSUER_CAP,
 } from "../progression.ts";
 import { SPELLS, spellByKey, warpDamage } from "../spells.ts";
-import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, itemPower, visibleLabel, visibleShort, visibleValue, visiblePower, appraisalFee, canEquip, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
+import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, itemPower, visibleLabel, visibleShort, visibleValue, visiblePower, appraisalFee, canEquip, sellPrice, SMITH_SELL_MUL, MERCHANT_SELL_MUL, oddmentsTier, oddmentsPrice, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
 import { equipItem, unequipItem, identifyOwned } from "../armory.ts";
 import { ARTIFACT_MIN_DEPTH, rollArtifact, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../loot.ts";
 import {
@@ -827,7 +827,7 @@ type TrialStats = { turns: number; dmgTaken: number; kills: number; noHitTurns: 
 let trialStats: TrialStats | null = null;
 const TRIAL_WEAPON: Record<string, string> = { sword: "戦鎚", spear: "刺突槍", naginata: "大薙刀" }; // 各クラスの代表基（reach/sweep は基テンプレ由来）
 const TRIAL_DMG = 3; // ①武器正規化：攻撃値を揃え「間合い・機構」だけを比較する（旧＝刺突槍d8/戦鎚d11/大薙刀d17 と深度・攻撃値が不揃いだった是正）
-function trialForge(cls: string): Item | null { const b = TRIAL_WEAPON[cls]; if (!b) return null; const it = forgeItem(b, null, 0) ?? itemByName(b); if (it) it.dmg = TRIAL_DMG; return it; }
+function trialForge(cls: string): Item | null { const b = TRIAL_WEAPON[cls]; if (!b) return null; const it = forgeItem(b, null, 0); if (it) it.dmg = TRIAL_DMG; return it; }
 try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.dbg") === "1") (window as any).__hazTest = {
   state: () => {
     const run = (dx: number, dy: number) => { let n = 0; for (let k = 1; k <= 6 && floor; k++) { const x = player.x + dx * k, y = player.y + dy * k; if (tileAt(floor, x, y) !== 1 || floor.monsters.some((m) => m.hp > 0 && m.x === x && m.y === y)) break; n++; } return n; };
@@ -849,8 +849,8 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   armGuard: () => { guardArmed = true; },
   monStun: (i: number) => floor?.monsters.filter((m) => m.hp > 0)[i]?.stunned ?? 0, // 薙刀 stagger E2E：会心薙ぎ後に敵が stunned になったか
   monIntents: () => (floor?.monsters.filter((m) => m.hp > 0) ?? []).map((m) => m.intent?.type ?? null), // stagger は planMonsters で intent="wait" に変換される＝それを直接観測
-  giveWeapon: (baseName: string) => { const it = forgeItem(baseName, null, 0) ?? itemByName(baseName); if (it && world.current) { equipItem(world, it); updateStatus(); } return world.current?.equipment.weapon?.name ?? null; },
-  giveRelic: (baseName: string) => { const it = forgeItem(baseName, null, 0) ?? itemByName(baseName); if (it && world.current) { equipItem(world, it); updateStatus(); } return world.current?.equipment.relic?.relic ?? null; }, // mending E2E（PR3・案Y）：遺物を装備して自然回復の挙動を検証
+  giveWeapon: (baseName: string) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { equipItem(world, it); updateStatus(); } return world.current?.equipment.weapon?.name ?? null; },
+  giveRelic: (baseName: string) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { equipItem(world, it); updateStatus(); } return world.current?.equipment.relic?.relic ?? null; }, // mending E2E（PR3・案Y）：遺物を装備して自然回復の挙動を検証
   forceDive: () => { if (world.current) { abyssDivePending = false; portalDivePending = false; void startDive(); } return !!world.current; },
   setHp: (v: number) => { hp = v; },
   getHp: () => hp,
@@ -884,7 +884,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   wanderState: () => ({ turns: wanderTurns, count: wanderCount, mons: (floor?.monsters ?? []).filter((m) => m.hp > 0).length }),
   wanderPositions: () => (floor?.monsters ?? []).filter((m) => m.hp > 0 && m.id.startsWith("wander")).map((m) => ({ x: m.x, y: m.y })),
   farVisible: (x: number, y: number) => { if (!floor) return null; const vis = computeFov(floor, player); return vis.has(mapIdx(floor, x, y)); },
-  giveArmor: (baseName: string, reduceOverride?: number) => { const it = forgeItem(baseName, null, 0) ?? itemByName(baseName); if (it && world.current) { if (reduceOverride !== undefined) it.reduce = reduceOverride; equipItem(world, it); updateStatus(); } return world.current?.equipment.armor?.reduce ?? null; },
+  giveArmor: (baseName: string, reduceOverride?: number) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { if (reduceOverride !== undefined) it.reduce = reduceOverride; equipItem(world, it); updateStatus(); } return world.current?.equipment.armor?.reduce ?? null; },
   spawnDmg: (dx: number, dy: number, key: string, dmgv: number, hpv?: number) => { if (!floor) return; const kind = MONSTER_KINDS.find((k) => k.key === key); if (!kind) return; floor.monsters.push({ id: `qd_${floor.monsters.length}`, kind: { ...kind, dmg: dmgv }, hp: hpv ?? kind.hp, x: player.x + dx, y: player.y + dy, awake: true, intent: null }); planMonsters(floor, player, rng, companion); },
   getExposure: () => world.current?.exposure ?? 0,
   setExposure: (v: number) => { if (world.current) world.current.exposure = v; }, // P2-B E2E
@@ -1117,9 +1117,10 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   idOpen: (which: string) => {
     const ch = world.current; if (!ch || busy) return false;
     if (which === "gear") void gearSheet(ch); else if (which === "appraise") void appraiseShop(); else if (which === "smithSell") void smithSell();
-    else if (which === "homeDeposit") void homeDeposit(); else if (which === "homeView") void homeView(); else return false;
+    else if (which === "homeDeposit") void homeDeposit(); else if (which === "homeView") void homeView(); else if (which === "oddmentsBuy") void oddmentsBuy(); else return false;
     return true;
   },
+  idSeed: (n: number) => { rng = makeRng(n >>> 0); return true; }, // 棚の抽選を再現できるように、画面側の乱数の種を固定する
   idState: () => {
     const ch = world.current; if (!ch) return null;
     const row = (it: Item) => ({ name: it.name, base: it.baseName, affix: it.affix ?? null, enchant: it.enchant ?? 0, hidden: !!it.unidentified });
@@ -2064,9 +2065,9 @@ async function appraiseShop() {
 async function oddmentsBuy() {
   busy = true;
   const ch = world.current!;
-  const tier = Math.max(4, ch.level + 1);
+  const tier = oddmentsTier(ch.level);
   const stock = [0, 1, 2].map(() => rollItem(tier, rng, { boss: true, affixed: true })); // 必ず銘つき＝必ず未鑑定
-  const price = 14 + tier * 3; // 一律＝どの銘かを値段から読ませない
+  const price = oddmentsPrice(tier); // 一律＝どの銘かを値段から読ませない
   if (packUsed(ch) >= packCapacity(ch)) {
     await sheet({ text: "クオは布を畳む。「荷物がいっぱいだろう。先に整理しておいで」。", meta: "奇物堂 ── 異物を買う", options: ["わかった"] });
     busy = false; return;
@@ -6397,8 +6398,7 @@ async function gearBagPush(item: Item): Promise<void> {
 }
 
 /** 装備の売値（武具屋＝確実・高値／行商人＝便利・安値）。 */
-const SMITH_SELL_MUL = 0.6, MERCHANT_SELL_MUL = 0.45;
-const sellGear = (it: Item, mul: number) => Math.max(1, Math.round(visibleValue(it) * mul));
+const sellGear = sellPrice; // 倍率と式は items.ts（転売で得をしないことを src/item-check.ts が確かめる）
 
 // ---------- 深蝕魔法（4-11F③）。燃料＝深蝕。詠唱＝そのターンの行動。自動対象で最小UX ----------
 const LEARN_EVERY = 4; // 術をレベルアップで識る間隔（4レベルに1度＝毎レベル習得を避ける。他の入手法は別途）

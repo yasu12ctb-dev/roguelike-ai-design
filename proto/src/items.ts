@@ -523,7 +523,8 @@ export function visibleShort(it: Item): string {
 
 /** 金貨での価値（4-10G 経済）。売却額＝この値。購入は店側で割増する。
  *  dmg/reduce は強化込みの最終値なので、ここで再計算してはならない（二重計算防止）。
- *  未鑑定の品は、見えている部分だけから決める（銘つき＝基と強化／名品＝枠。G6）。 */
+ *  未鑑定の品は、見えている部分だけから決める（銘つき＝基と強化／名品＝枠。G6）。
+ *  そのうえで買い叩かれる（UNIDENTIFIED_VALUE_MUL）＝奇物堂で買ってすぐ売っても得をしない。 */
 export function visibleValue(it: Item): number {
   const v = visiblePart(it);
   let g: number;
@@ -533,8 +534,20 @@ export function visibleValue(it: Item): number {
   else g = 14; // 遺物
   if (v.exposurePerTurn) g += v.exposurePerTurn > 0 ? 10 : 8; // 蝕=世界唯一の輸出品／浄=希少な守り＝ともに高値
   if (v.affix) g += 6;                                         // 鑑定済みの銘入りはプレミアム（未鑑定では銘が見えないので乗らない）
+  if (it.unidentified) g = Math.round(g * UNIDENTIFIED_VALUE_MUL); // 正体の知れぬ品は買い叩かれる（同じ見え方なら同じ額）
   return g;
 }
+
+/** 未鑑定の品の評価の倍率。見えている部分の評価に掛ける。 */
+export const UNIDENTIFIED_VALUE_MUL = 0.7;
+/** 装備の売値の倍率（武具屋＝確実・高値／迷宮の行商人＝便利・安値）。 */
+export const SMITH_SELL_MUL = 0.6, MERCHANT_SELL_MUL = 0.45;
+/** 装備の売値。 */
+export function sellPrice(it: Item, mul: number): number { return Math.max(1, Math.round(visibleValue(it) * mul)); }
+/** 奇物堂の棚の段階と値段。値段は一律＝どの銘かを値段から読ませない。
+ *  棚のどの品も、買ってすぐ売った額（鑑定してから売った額も）が、払った額を超えない（src/item-check.ts）。 */
+export function oddmentsTier(level: number): number { return Math.max(4, level + 1); }
+export function oddmentsPrice(tier: number): number { return 14 + tier * 3; }
 
 export const APPRAISE_FEE_AFFIX = 12;  // 奇物堂の鑑定料：銘つき（§10 の案 G）
 export const APPRAISE_FEE_UNIQUE = 30; // 同：名品

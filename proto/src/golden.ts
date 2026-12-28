@@ -199,7 +199,7 @@ const SCENARIOS: Record<string, () => string> = {
 // checked-in 期待値（--print で再生成して貼り替え）。Swift 移植はこの値を再現すべき正解データ。
 const EXPECTED: Record<string, string> = {
   rng: "05bda7cc", progression: "cfe0c82f", genFloor: "e44517c3", segments: "5a25e979",
-  monsterAI: "bb245059", items: "3a9f1c05", loot: "04841915", worldLifecycle: "741659d6",
+  monsterAI: "bb245059", items: "b8da7bd6", loot: "04841915", worldLifecycle: "741659d6",
   spells: "19f291e8", variation: "54d9a151",
 };
 // 注：worldLifecycle は 4-14 初期シード化石 2→12 体で更新（純エンジンの決定論変化＝意図的）。
@@ -221,6 +221,8 @@ const EXPECTED: Record<string, string> = {
 // 注：items は 四本柱の大幅改修・段階2の 2a（銘を数字から挙動へ・落ちる武器と防具は必ず銘か強化・未鑑定は銘つきだけ・武具屋は無銘の基だけ）で作り直した（92e07f67→3a9f1c05）＝§10 の案 M でユーザー承認済み。
 //     指紋の母集合も広げた＝抽選した品ごとの銘のキー・未鑑定・名品の id・奇物堂の棚の抽選／銘の表（キー・名・類・対象・出はじめ・重み・深蝕）。ドロップ表（基名列）は段階1から不変（基の表は変えていない）。
 //     loot は新設（04841915）＝討伐・宝箱・主と関所と中ボスの量の抽選（出たか・基と銘と強化）。他8指紋は byte 一致。
+//     items は 2a の初回の実装検収の修正でもう一度動いた（3a9f1c05→b8da7bd6）＝未鑑定の品の評価に 0.7 倍の買い叩きを戻した（奇物堂で買って売ると得をする穴の是正）。
+//     差は未鑑定の品の評価の列だけ＝倍率を 1 にすると 3a9f1c05 に戻る（実測）。loot と他8指紋は byte 一致。
 
 const printMode = process.argv.includes("--print");
 let fail = 0;
