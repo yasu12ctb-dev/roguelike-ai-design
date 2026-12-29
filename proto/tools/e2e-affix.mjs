@@ -535,6 +535,82 @@ ok("素の会心は ×1.2", CRIT === r(D * 1.2), `${CRIT}`);
   await T("afxDoff", "relic");
 }
 
+// ================= 蝕の銘の深蝕：下り階段を降りるときにまとめて課す（P2-05・P2-06。設計書 §9.3 の表の下） =================
+//   基準の量＝降りると決めた時点の、武器・防具・遺物の3枠の数字の合計 ×10 ×心の係数。実際に増える量＝それに難易度（この世界は normal＝×1.2）ほかの補正。
+//   測るのは、保存される深蝕の差（記録の行に出るのは基準の量）。階段は本物（東隣の階段のマスへ歩いて、本体の確認の窓で選ぶ）。
+{
+  const r4 = (v) => Math.round(v * 1e4) / 1e4;
+  const sheetBtns = () => page.evaluate(() => [...document.querySelectorAll("#sheetButtons button")].map((b) => (b.textContent || "").trim()));
+  /** 深度1へ戻り、装備を整え、東隣の下り階段へ歩いて、確認の窓で選ぶ。o.stay＝とどまる／o.heart＝心／o.relic＝遺物／o.prep＝歩く直前にすること。 */
+  async function descend(gear, o = {}) {
+    await settle();
+    await T("gotoDepth", 1); await wait(160); // 毎回 深度1 から降りる（深い階の主・関所の窓と、階の広がりを避ける）
+    await setup(gear);
+    if (o.relic && !(await T("giveRelic", o.relic))) throw new Error(`遺物を着けられない: ${o.relic}`);
+    await T("afxSet", { heart: o.heart ?? 2, exposure: 1 });
+    if (o.prep) await o.prep();
+    await T("setStairs", -3, 0, 1, 0);
+    const before = await st(), d0 = (await T("state")).depth;
+    await T("afxDir", 1, 0); await wait();
+    const btns = await sheetBtns(), i = btns.indexOf(o.stay ? "とどまる" : "降りる");
+    if (i < 0) throw new Error(`階段の確認の窓が開かない: ${JSON.stringify(btns)}`);
+    const mid = await st();
+    await page.locator("#sheetButtons button").nth(i).click(); await wait(220);
+    const after = await st(), d1 = (await T("state")).depth;
+    const said = (await logs()).filter((t) => /深みを一段呼び込む/.test(t)).pop() ?? "";
+    await settle();
+    return { walk: r4(mid.exposure - before.exposure), gain: r4(after.exposure - mid.exposure), down: d1 - d0, said: (said.match(/深蝕 ＋([\d.]+)/) ?? [])[1] ?? null, mods: before.mods };
+  }
+  const HW = { w: [SWORD, "hungry"] }, DV = { a: [ARMOR, "devour"] };
+
+  // 手番では増えない：待つ・歩く・殴る・殴られる
+  for (const k of ["hungry", "cursing", "hellfire"]) {
+    await setup({ w: [SWORD, k], a: [ARMOR, "devour"] });
+    const id = await T("afxSpawn", 1, 0, { hp: 200, maxHp: 200, dmg: 3 });
+    await T("afxPlan"); await T("afxSet", { exposure: 1 });
+    const s0 = await st();
+    for (let i = 0; i < 3; i++) await act(0, 0);          // 待つ（殴られる＝「喰らう」が効く）
+    for (let i = 0; i < 3; i++) await act(1, 0);          // 殴る
+    await act(-1, 0); await act(-1, 0);                   // 歩く
+    const s1 = await st(), m = await mon(id);
+    ok(`蝕の深蝕：手番では増えない（${k}＋喰らう。待つ・殴る・殴られる・歩くの8手）`, s0.mods.weapon === k && s0.mods.armor === "devour" && m.hp < 200 && s1.px !== s0.px && s1.exposure === 1, JSON.stringify([s0.mods, 200 - m.hp, s1.px - s0.px, s1.exposure]));
+  }
+
+  // 降りると、基準の量 × 難易度の補正だけ増える
+  const none = await descend({});
+  ok("蝕の深蝕：蝕の品が無ければ、降りても増えない（対照）", none.down === 1 && none.walk === 0 && none.gain === 0, JSON.stringify(none));
+  const AMOUNT = [["hungry", "飢えた", 0.24, "0.20"], ["cursing", "呪詛の", 0.3, "0.25"], ["hellfire", "業火の", 0.36, "0.30"]];
+  for (const [k, name, gain, said] of AMOUNT) {
+    const d = await descend({ w: [SWORD, k] });
+    ok(`蝕の深蝕：「${name}」で降りると ${gain} 増える（基準 ${said} × normal 1.2。階段へ歩く1手では増えない）`, d.mods.weapon === k && d.down === 1 && d.walk === 0 && d.gain === gain && d.said === said, JSON.stringify(d));
+  }
+  const dv = await descend(DV);
+  ok("蝕の深蝕：「喰らう」（防具）で降りると 0.36 増える", dv.mods.armor === "devour" && dv.down === 1 && dv.gain === 0.36, JSON.stringify(dv));
+  const both = await descend({ ...HW, ...DV });
+  ok("蝕の深蝕：武器と防具の両方が蝕なら、合計で課す（飢えた＋喰らう＝0.60。記録は基準の 0.50）", both.down === 1 && both.gain === 0.6 && both.said === "0.50", JSON.stringify(both));
+  const relic = await descend(HW, { relic: "昏き護符" });
+  ok("蝕の深蝕：遺物の枠の深蝕も合計に入る（飢えた＋昏き護符＝0.60）", relic.down === 1 && relic.gain === 0.6, JSON.stringify(relic));
+  const serene = await descend({ ...HW, a: [ARMOR, "serene"] });
+  ok("蝕の深蝕：深蝕を足すときの共通の補正が掛かる（飢えた＋静謐な＝0.216。記録は基準の 0.20）", serene.mods.armor === "serene" && serene.gain === 0.216 && serene.said === "0.20", JSON.stringify(serene));
+  const heart = await descend(HW, { heart: 4 });
+  ok("蝕の深蝕：心の係数が掛かる（心4の飢えた＝0.1824。記録は基準の 0.15）", heart.down === 1 && heart.gain === 0.1824 && heart.said === "0.15", JSON.stringify(heart));
+  const pure = await descend({ w: ["布都の神槍", null] });
+  ok("蝕の深蝕：合計が0以下なら、降りても足さない・引かない（布都の神槍 −0.015）", pure.down === 1 && pure.gain === 0, JSON.stringify(pure));
+  const mixed = await descend({ w: ["布都の神槍", null], ...DV });
+  ok("蝕の深蝕：正と負は合計してから課す（布都の神槍 −0.015＋喰らう 0.03＝0.18）", mixed.down === 1 && mixed.gain === 0.18, JSON.stringify(mixed));
+
+  // 見るのは、降りると決めた時点の装備だけ
+  const stay = await descend({ ...HW, ...DV }, { stay: true });
+  ok("蝕の深蝕：階段で「とどまる」を選べば、増えない（階も変わらない）", stay.down === 0 && stay.walk === 0 && stay.gain === 0, JSON.stringify(stay));
+  const off = await descend({ ...HW, ...DV }, { prep: async () => { await T("afxDoff", "weapon"); await T("afxDoff", "armor"); } });
+  ok("蝕の深蝕：階段の直前に外して降りると、増えない", off.mods.weapon === null && off.mods.armor === null && off.down === 1 && off.gain === 0, JSON.stringify(off));
+  const on = await descend({}, { prep: async () => { await T("afxWear", SWORD, "hungry", ENC); } });
+  ok("蝕の深蝕：階段の直前に着けて降りると、1階ぶん増える（0.24）", on.mods.weapon === "hungry" && on.down === 1 && on.gain === 0.24, JSON.stringify(on));
+  const bag = await descend({ bag: [[SWORD, "hungry"], [ARMOR, "devour"]] });
+  ok("蝕の深蝕：荷物に入れただけの品は、降りても数えない", bag.mods.weapon === null && bag.down === 1 && bag.gain === 0, JSON.stringify(bag));
+  await T("gotoDepth", 1); await wait(160); await settle();
+}
+
 // ================= 375×812：銘の説明が足された品の行が、装備・荷物の画面に収まる =================
 {
   await setup({ w: [SWORD, "firstcut"], a: [ARMOR, "nimble"], bag: [[NAG, "close"], [ARMOR, "consecr"], [SPEAR, "cursing"]] });
@@ -595,6 +671,14 @@ ok("素の会心は ×1.2", CRIT === r(D * 1.2), `${CRIT}`);
   };
   const rcNone = await raidCost(null, null), rcAff = await raidCost("clear", "serene");
   ok("G11 防衛戦では「静謐な」「澄みの」が効かない", rcNone > 0.01 && near(rcAff, rcNone), `${rcAff} / ${rcNone}`);
+  // 蝕の銘の深蝕：防衛戦では、手番を進めても増えない（下り階段が無い）
+  await T("afxArena", 3); await T("afxWear", SWORD, "hungry", ENC); await T("afxWear", ARMOR, "devour", 0); await T("afxArena", 3);
+  const rx = await T("afxSpawn", 1, 0, { hp: 200, maxHp: 200, dmg: 3 });
+  await T("afxPlan"); await T("afxSet", { exposure: 1 });
+  for (let i = 0; i < 3; i++) await act(0, 0);
+  for (let i = 0; i < 3; i++) await act(1, 0);
+  const rxs = await st();
+  ok("蝕の深蝕：街の防衛戦では、蝕の品を着けて6手進めても増えない", rxs.mode === "raid" && rxs.weapon?.includes("飢えた") && rxs.armor?.includes("喰らう") && (await mon(rx)).hp < 200 && rxs.exposure === 1, JSON.stringify([rxs.mode, rxs.weapon, rxs.armor, rxs.exposure]));
 }
 
 ok("ページ例外・console.error なし", errors.length === 0, errors.slice(0, 3).join(" | "));

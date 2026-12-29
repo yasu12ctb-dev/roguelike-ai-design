@@ -1171,7 +1171,8 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   /** 投げ物の着弾だけを起こす（銘の「隣の発動源」＝投げ物）。照準の窓は通らない。 */
   afxThrow: (key: string, dx: number, dy: number) => { if (world.current) resolveThrow(world.current, key, player.x + dx, player.y + dy); draw(); },
   afxAlly: (dx: number, dy: number) => { summons.push({ x: player.x + dx, y: player.y + dy, glyph: "s", name: "試験の影", dmg: 0, turns: 99, follow: false }); },
-  afxSet: (o: { hp?: number; exposure?: number; counter?: number; lungeArm?: number; poison?: [number, number]; body?: number; shadow?: number }) => {
+  afxSet: (o: { hp?: number; exposure?: number; counter?: number; lungeArm?: number; poison?: [number, number]; body?: number; heart?: number; shadow?: number }) => {
+    if (o.heart !== undefined && world.current) world.current.stats.heart = o.heart; // 心の係数を決めて、降下時の深蝕を測る
     if (o.shadow !== undefined) shadowGuard = o.shadow; // 影分け（一撃を影が引き受ける＝傷0）
     if (o.body !== undefined && world.current) { world.current.stats.body = o.body; hp = maxHp(world.current); } // 体を上げて、数発の被弾に耐える試験用の人物にする
     if (o.hp !== undefined) hp = o.hp;

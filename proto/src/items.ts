@@ -140,7 +140,7 @@ export type WeaponClass = "melee" | "reach" | "sweep";
 export interface Affix {
   key: string; name: string; klass: AffixClass; slots: ItemSlot[]; minDepth: number; weight: number;
   classes?: WeaponClass[]; // 武器の種類の限定（未設定＝どの武器にも付く）
-  exposureAdd?: number;    // 蝕の銘＝装備中の毎ターン深蝕
+  exposureAdd?: number;    // 蝕の銘＝品の深蝕の数字（exposurePerTurn）へ足す量。課すのは下り階段を降りるとき（設計書 §9.3）
 }
 const BOON = 6, WARD = 3, CORRUPT = 2;
 export const AFFIXES: Affix[] = [
