@@ -199,7 +199,7 @@ const SCENARIOS: Record<string, () => string> = {
 // checked-in 期待値（--print で再生成して貼り替え）。Swift 移植はこの値を再現すべき正解データ。
 const EXPECTED: Record<string, string> = {
   rng: "05bda7cc", progression: "cfe0c82f", genFloor: "e44517c3", segments: "5a25e979",
-  monsterAI: "bb245059", items: "b8da7bd6", loot: "04841915", worldLifecycle: "741659d6",
+  monsterAI: "bb245059", items: "fcb1d5dc", loot: "42463c58", worldLifecycle: "741659d6",
   spells: "19f291e8", variation: "54d9a151",
 };
 // 注：worldLifecycle は 4-14 初期シード化石 2→12 体で更新（純エンジンの決定論変化＝意図的）。
@@ -223,6 +223,9 @@ const EXPECTED: Record<string, string> = {
 //     loot は新設（04841915）＝討伐・宝箱・主と関所と中ボスの量の抽選（出たか・基と銘と強化）。他8指紋は byte 一致。
 //     items は 2a の初回の実装検収の修正でもう一度動いた（3a9f1c05→b8da7bd6）＝未鑑定の品の評価に 0.7 倍の買い叩きを戻した（奇物堂で買って売ると得をする穴の是正）。
 //     差は未鑑定の品の評価の列だけ＝倍率を 1 にすると 3a9f1c05 に戻る（実測）。loot と他8指紋は byte 一致。
+// 注：items と loot は 段階2の 2b（基の整理＝§10 の案 E）で作り直した（items b8da7bd6→fcb1d5dc／loot 04841915→42463c58）＝§10 の案 M でユーザー承認済み。
+//     銘と同じ働きの基3つ（萎えの槍・棘鎧・清めの鎧）を基の表から外し、基「受けの鎧」を「堅守の鎧」へ改名した＝ドロップ表（基名列）が動く。
+//     原因は基の表だけ＝この4行を元へ戻した写しでは、両方とも 2a の値（b8da7bd6・04841915）に戻る（実測）。銘の挙動（gear-effects.ts）と説明文は指紋に入らない。他8指紋は byte 一致。
 
 const printMode = process.argv.includes("--print");
 let fail = 0;

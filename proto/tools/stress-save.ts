@@ -9,6 +9,7 @@ import {
 import { genFloor, planMonsters, resolveMonsters, mapIdx } from "../src/dungeon.ts";
 import { maxHp } from "../src/progression.ts";
 import { makeRng } from "../src/rng.ts";
+import { GEAR_TRIGGERS, affixEffect, counterWindow, effectAffixKeys, gearMods, meleeAffix, onGearChanged, parryDivisor } from "../src/gear-effects.ts";
 import { appraisalFee, canEquip, enchantUp, identify, itemPower, visibleLabel, visiblePower, visibleShort, visibleValue } from "../src/items.ts";
 import { equipItem, identifyOwned, unequipItem } from "../src/armory.ts";
 import { armorReduce, meleeDmg } from "../src/progression.ts";
@@ -187,6 +188,15 @@ console.log(`  レガシー keepsake done (${CHECKS} checks, ${FAIL} fail)`);
         const up = enchantUp(it);
         ok(up === null || (up.baseName === it.baseName && fin(up.dmg ?? 0)), `${tag}: ${it.id} の打ち直しが、表に無い品を作った`);
         ok(it.dmg === dmg && it.reduce === reduce && it.capacity === cap, `${tag}: ${it.id} の保存された数字が変わった`);
+        // 段階2（2b）：知らない銘・枠の合わない銘の品を装備していても、銘の挙動の関数が例外を出さず、表に無い銘は効かない
+        for (const scene of ["dive", "raid", "town"] as const) {
+          const mods = gearMods({ weapon: it, armor: it }, scene);
+          for (const key of [mods.weapon, mods.armor]) ok(key === null || (scene === "dive" && effectAffixKeys().includes(key)), `${tag}: ${it.id} の、表に無い銘が効いた（${key}）`);
+          for (const t of GEAR_TRIGGERS) affixEffect(mods, t);
+          ok(fin(counterWindow(mods, "dodge")) && fin(counterWindow(mods, "parry")) && fin(parryDivisor(mods)), `${tag}: ${it.id} の好機の長さ・受け流しの割る数が数でない`);
+          meleeAffix(mods, { targetHp: 1, targetMaxHp: 1, selfHp: 1, selfMaxHp: 1, boss: undefined });
+          onGearChanged({ counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 }, mods);
+        }
       } catch (e: any) { bad(`${tag}: ${it.id} で throw: ${e.message}`); }
     }
     try {

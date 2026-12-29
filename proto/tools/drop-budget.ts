@@ -7,6 +7,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { MONSTER_KINDS, genFloor, isBossDepth, isGateDepth, planMonsters, spawnPursuer, spawnWanderer, type Monster } from "../src/dungeon.ts";
+import { AFFIX_AMOUNT_NAMES } from "../src/gear-effects.ts";
 import { artifactBaseNames } from "../src/items.ts";
 import { CHEST_GEAR_BUDGET, DRY_FLOORS_MAX, chestRelicBudget, expectedChests, rollArtifact, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../src/loot.ts";
 import { rollItem } from "../src/items.ts";
@@ -29,6 +30,7 @@ const tallyOf = (f: ReturnType<typeof genFloor>): Tally => ({ depth: f.depth, sp
 // ---------- I16：全滅・全開封で、返ってきた品を数える ----------
 // 拾得品は付与できたとき・できないときを半々、所見はいつも引けない形にする＝武具へ回る抜け道があれば数に出る。
 const SEEDS = 20, DRAWS = 200, LO = 0.8, HI = 1.5;
+const D7_DRAWS = DRAWS * 5; // D7（続けて潜る）だけ回数を増やす。理由は D7 の節
 type Row = { depth: number; kill: number; chestGear: number; chestRelic: number; elite: number; total: number; fixed: number; fixedRelic: number };
 const rows: Row[] = [];
 for (let depth = 1; depth <= 50; depth++) {
@@ -174,13 +176,15 @@ for (const depth of [3, 22, 47]) {
 // D3（固定の乱数）：秘宝の抽選は救済より先。深度44・続いた階 3・乱数 0.001 で秘宝が返り、数は 0 に戻る
 { const t = { floors: 3 }, l = rollChest(44, fixedRng(0.001), t, { keepsake: () => "k", story: () => "s" }); ok(l.kind === "artifact" && t.floors === 0, `D3 深度44・続いた階 3・乱数 0.001: 秘宝が先に返らない、または数が戻らない（${l.kind}・${t.floors}）`); }
 // D7：深度1〜50を続けて潜っても、全滅・全開封の武具（主・関所を除く）がどの階も 0.8〜1.5。
-//   世界を seed ごとに1つ決め、その同じ世界を深度1から50まで通す（I16 の標本は階ごとに別の世界なので、ここでは使わない）。回数は I16 と同じ。
+//   世界を seed ごとに1つ決め、その同じ世界を深度1から50まで通す（I16 の標本は階ごとに別の世界なので、ここでは使わない）。
+//   回数は I16 の5倍（D7_DRAWS）。I16 と同じ回数（4,000 回）だと、1階あたりの個数の揺れが ±0.014 あり、深度1（標本を25倍にした実測で 0.83）が
+//   下限 0.8 を揺れだけで割ることがある（段階2b で基の表を変えて乱数の並びがずれたとき、0.7993 になった）。5倍で揺れは ±0.006。
 //   箱が先＝宝箱を全部開けてから倒す。敵が先＝通常敵・中ボス・関所・主を全部倒してから開ける（主などの確定の品で数が 0 に戻ったあとの箱は、救済にならない）。
 //   「救済なし」は 1c の率そのもの（毎階 0 に戻す）での比較で、--table で出す。
 const sameWorld: Tally[][] = Array.from({ length: SEEDS }, (_, s) => { const w = worldAt((s + 1) * 7919); return Array.from({ length: 50 }, (_, i) => tallyOf(genFloor(w, i + 1))); });
 for (const order of ["箱が先", "敵が先", "救済なし"] as const) {
   const per = Array<number>(50).fill(0), rng = makeRng(order.length * 31 + 5); let runs = 0;
-  for (const run of sameWorld) for (let d = 0; d < DRAWS; d++) {
+  for (const run of sameWorld) for (let d = 0; d < D7_DRAWS; d++) {
     runs++;
     const trail: GearTrail = { floors: 0 };
     run.forEach((x, i) => {
@@ -233,6 +237,15 @@ const floorsAt: Record<string, number> = {}, dryAt: Record<string, number> = {},
 // 段階2（2a）の G5：装備へ書く箇所と、未鑑定の旗へ書く箇所も、出現をぜんぶ拾って表と照合する（docs/stage-2-items-design.md §3.4）
 const equips: Record<string, number> = {}, unids: Record<string, number> = {}, byNames: Record<string, number> = {};
 const TRAIL_ARG: Record<string, number> = { rollKillGear: 3, rollBossGear: 3, rollChest: 2, rollKillLoot: 1 }; // 入れ物を受け取る引数の位置
+// 段階2（2b）の G10・G11：銘の量と判定が engine にだけあること（docs/stage-2-items-design.md §3.4）。画面側（web/main.ts）の出現をぜんぶ拾って表と照合する。
+//   gearCalls＝engine の関数を呼ぶ箇所（どの関数の中で・効いている銘の引数に何を渡し・どの発動源の名前を渡すか）。
+//   amountReads＝量の名前を読む箇所。counterSets＝反撃の好機へ代入する箇所と右辺。wearCalls＝装備の付け外しを呼ぶ箇所。
+//   amountDecls＝量と同じ名前の宣言（あってはならない）。affixNumbers＝銘の処理の関数の中の数値（量の直書きを見つける）。
+const gearCalls: Record<string, number> = {}, amountReads: Record<string, number> = {}, counterSets: Record<string, number> = {}, wearCalls: Record<string, number> = {}, exposureCalls: Record<string, number> = {};
+const amountDecls: Record<string, number> = {}, affixNumbers: Record<string, number> = {}, windowNames: Record<string, number> = {};
+const MODS_ARG: Record<string, number> = { gearMods: 0, affixEffect: 0, counterWindow: 0, parryDivisor: 0, meleeAffix: 0, lungeCritGrant: 0, nimbleGrant: 0, nimbleCooldown: 0, onGearChanged: 1 }; // 効いている銘（gearMods は装備）を受け取る引数の位置
+const AMOUNT_NAMES = new Set<string>(AFFIX_AMOUNT_NAMES), plain = (x: string) => x.replace(/_/g, "").toLowerCase(), AMOUNT_PLAIN = new Set([...AMOUNT_NAMES].map(plain));
+const AFFIX_FNS = new Set(["curMods", "inMelee", "gearChanged", "wear", "doff", "meleeHitAffix", "meleeCritAffix", "meleeKillAffix", "hurtAffix", "naginataJab", "stepTo", "plainFloor", "chaseStepPrompt"]);
 let stepIn = "";
 for (const path of files(join(ROOT, "src"))) {
   const name = relative(ROOT, path).split("\\").join("/"), sf = ts.createSourceFile(path, readFileSync(path, "utf-8"), ts.ScriptTarget.Latest, true);
@@ -252,6 +265,24 @@ for (const path of files(join(ROOT, "src"))) {
       }
     }
     if (ts.isIdentifier(n) && n.text === "floorCache" && writes(n)) add(caches, n);
+    if (ts.isIdentifier(n) && n.text === "COUNTER_WINDOW") add(windowNames, n); // 好機の素の長さの名前（engine と検査のほかに出てはならない）
+    if (name === "src/web/main.ts") {
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text in MODS_ARG) { // engine の関数を呼ぶ箇所
+        const a = n.arguments[MODS_ARG[n.expression.text]], trig = n.arguments.find((x) => ts.isStringLiteral(x));
+        add(gearCalls, n, ` ${n.expression.text}(${a ? a.getText(sf) : "なし"}${trig ? `, ${trig.getText(sf)}` : ""})`);
+      }
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(equipItem|unequipItem|wear|doff)$/.test(n.expression.text)) add(wearCalls, n, ` ${n.expression.text}`);
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "equipExposure") add(exposureCalls, n); // 装備の深蝕（蝕の銘を含む）を課す箇所
+      if (ts.isPropertyAccessExpression(n) && AMOUNT_NAMES.has(n.name.text)) add(amountReads, n, ` .${n.name.text}${writes(n) ? "（書く）" : ""}`);
+      if (ts.isIdentifier(n) && AMOUNT_PLAIN.has(plain(n.text)) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) add(amountDecls, n, ` ${n.text}`); // 読む形（.名前）以外の出現＝宣言・項目・変数
+      if (ts.isIdentifier(n) && n.text === "counterTurns" && writes(n)) { // 反撃の好機へ代入する箇所と、最後に入る値
+        let rhs = "（増減）";
+        if (ts.isBinaryExpression(n.parent) && n.parent.left === n) { let r: ts.Expression = n.parent.right; while (ts.isBinaryExpression(r) && r.operatorToken.kind === ts.SyntaxKind.EqualsToken) r = r.right; rhs = r.getText(sf).replace(/\s+/g, " "); }
+        else if (ts.isPrefixUnaryExpression(n.parent) || ts.isPostfixUnaryExpression(n.parent)) rhs = n.parent.operator === ts.SyntaxKind.MinusMinusToken ? "--" : "++";
+        add(counterSets, n, ` ← ${rhs}`);
+      }
+      if (ts.isNumericLiteral(n) && AFFIX_FNS.has(owner(n))) add(affixNumbers, n, ` ${n.text}`); // 銘の処理の関数の中の数値
+    }
     { const k = nameKind(n, "unidentified"); if (k && k !== "読む") add(unids, n, ` ${k}`); }
     // 装備の入れ物：ドット記法（ch.equipment）と、文字列のキー（ch["equipment"]・ch[`equipment`]）の両方を拾う。
     // 追えないもの＝別名の先・分割代入・式で組み立てたキー（自動では追っていない。別名は数だけ表に載せる）。
@@ -345,11 +376,88 @@ const UNIDS = {
   "src/items.ts conceal 書く": 1,     // 抽選だけが立てる
   "src/items.ts identify 書く": 1,    // 鑑定だけが下ろす
   "src/items.ts visiblePart 書く": 2, // 表示用の写し（見えている部分だけの品）。世界へは入らない
-  "src/item-check.ts （関数の外） 書く": 2, // 検査（知らない銘・知らない基の品）
+  "src/item-check.ts （関数の外） 書く": 3, // 検査（知らない銘・知らない基の品 2／未鑑定の品を装備の枠へ置いても銘が効かないこと 1）
   "src/quests.ts generateOffers 書く": 1,   // 密売の依頼が求める品の条件（品そのものではない）
   "src/golden.ts gLoot 型": 1,             // 検査（量の指紋が読む項目の型）
 };
 ok(same(unids, UNIDS), `G5 未鑑定の旗へ書く箇所が表と違う: ${JSON.stringify(unids)}`);
+
+// ---------- 段階2（2b）G10・G11：銘の量と判定は engine（gear-effects.ts）にだけある ----------
+// 効いている銘は curMods() からだけ取る（＝装備の枠だけを読み、場面で切る）。荷物の品を読む経路・場面を見ない経路を足すと、ここで落ちる。
+const GEAR_CALLS = {
+  "src/web/main.ts curMods gearMods(world.current?.equipment)": 1,
+  "src/web/main.ts gearChanged onGearChanged(curMods())": 1,
+  "src/web/main.ts meleeWithPositioning meleeAffix(curMods())": 1,                 // 近接が当たった（倍率・挟撃・会心）
+  'src/web/main.ts meleeHitAffix affixEffect(curMods(), "melee_hit")': 1,          // 近接が当たった（呪詛の）
+  'src/web/main.ts meleeCritAffix affixEffect(curMods(), "melee_crit")': 1,        // 近接が会心だった（崩しの・業火の）
+  'src/web/main.ts （関数の外） affixEffect(curMods(), "melee_crit")': 1,          // 近接が会心だった（押しの＝critPushCells）
+  'src/web/main.ts meleeKillAffix affixEffect(curMods(), "melee_kill")': 1,        // 近接で倒した（追いの・飢えた・祓いの）
+  'src/web/main.ts hurtAffix affixEffect(mods, "hurt")': 1,                        // 傷を受けた（聖別の）
+  "src/web/main.ts hurtAffix nimbleGrant(mods)": 1,                                // 傷を受けた（身軽な）
+  'src/web/main.ts hurtAffix affixEffect(mods, "melee_hurt")': 1,                  // 近接の傷を受けた（棘の・喰らう）
+  'src/web/main.ts hurtAffix affixEffect(mods, "parry")': 1,                       // 受け流しが成功した（返しの）
+  "src/web/main.ts lungeThrough lungeCritGrant(curMods())": 1,                     // 踏み込みで貫いた（踏みの）
+  'src/web/main.ts spearStrike affixEffect(curMods(), "passive")': 1,              // 常時（懐の・槍）
+  'src/web/main.ts moveOrInteract affixEffect(curMods(), "passive")': 1,           // 常時（懐の・薙刀）
+  'src/web/main.ts addExp affixEffect(curMods(), "passive")': 1,                   // 常時（静謐な）
+  'src/web/main.ts castSpell affixEffect(curMods(), "passive")': 1,                // 常時（澄みの）
+  "src/web/main.ts endTurn nimbleCooldown(curMods())": 1,                          // 身軽なの効かない間
+  'src/web/main.ts endTurn counterWindow(curMods(), "parry")': 1, 'src/web/main.ts endTurn counterWindow(curMods(), "dodge")': 1,       // 潜行の受け流し・見切り
+  "src/web/main.ts endTurn parryDivisor(curMods())": 3,                            // 潜行の受け流しの傷（ログの文面2・計算1）
+  'src/web/main.ts raidEndTurn counterWindow(curMods(), "parry")': 1, 'src/web/main.ts raidEndTurn counterWindow(curMods(), "dodge")': 1, // 防衛戦の受け流し・見切り（効いている銘が無いので2手）
+  "src/web/main.ts raidEndTurn parryDivisor(curMods())": 1,                        // 防衛戦の受け流しの傷（いつも半分）
+};
+ok(same(gearCalls, GEAR_CALLS), `G10 engine の銘の関数を呼ぶ箇所が表と違う: ${JSON.stringify(gearCalls)}`);
+// 量を読む箇所。ここに無い関数が量を読むか、同じ量を別の発動源の処理で読むと落ちる。
+const AMOUNT_READS = {
+  "src/web/main.ts meleeHitAffix .weakTurns": 1,
+  "src/web/main.ts meleeCritAffix .staggerTurns": 2, "src/web/main.ts meleeCritAffix .splashFrac": 2, "src/web/main.ts （関数の外） .pushCells": 1,
+  "src/web/main.ts meleeKillAffix .chaseStep": 1, "src/web/main.ts meleeKillAffix .killHealFrac": 2, "src/web/main.ts meleeKillAffix .killCleanse": 2,
+  "src/web/main.ts meleeWithPositioning .flankMul": 1, // engine が返した挟撃の倍率（挟みの。無ければ素の倍率）
+  "src/web/main.ts hurtAffix .hurtCleanse": 2, "src/web/main.ts hurtAffix .thornFrac": 2, "src/web/main.ts hurtAffix .leechFrac": 2, "src/web/main.ts hurtAffix .riposteMul": 1,
+  "src/web/main.ts spearStrike .closeSpearMul": 1, "src/web/main.ts moveOrInteract .closeSweepMul": 1,
+  "src/web/main.ts addExp .exposureMul": 1, "src/web/main.ts castSpell .spellCostMul": 1,
+};
+ok(same(amountReads, AMOUNT_READS), `G10 銘の量を読む箇所が表と違う: ${JSON.stringify(amountReads)}`);
+ok(same(amountDecls, {}), `G10 画面側に、銘の量と同じ名前の宣言・項目がある: ${JSON.stringify(amountDecls)}`);
+// 銘の処理の関数の中の数値。0・1 のほかは、理由を添えて表へ足す（量を直書きすると、ここで落ちる）。
+const AFFIX_NUMBERS = {
+  "src/web/main.ts meleeHitAffix 0": 2,                                   // 生きているか・手数の下限
+  "src/web/main.ts meleeCritAffix 0": 4, "src/web/main.ts meleeCritAffix 1": 2, // 生死・隣接（1マス）・傷の下限 1
+  "src/web/main.ts meleeKillAffix 0": 2, "src/web/main.ts meleeKillAffix 1": 1, // 死戸・体力・回復の下限 1
+  "src/web/main.ts hurtAffix 0": 11, "src/web/main.ts hurtAffix 1": 4,     // 生死・隣接（1マス）・傷の下限 1
+  "src/web/main.ts naginataJab 0": 4, "src/web/main.ts naginataJab 1": 2,  // 生死・傷の下限 1
+  "src/web/main.ts plainFloor 0": 1, "src/web/main.ts plainFloor 1": 1,    // 生死・床のタイル
+  "src/web/main.ts chaseStepPrompt 0": 2,                                  // 待機（0,0）
+};
+ok(same(affixNumbers, AFFIX_NUMBERS), `G10 銘の処理の関数の中の数値が表と違う: ${JSON.stringify(affixNumbers)}`);
+// 反撃の好機へ入る値。長さは engine の counterWindow が返す値だけ（直接の数は 0 と、試験用の入口だけ）。
+const COUNTER_SETS = {
+  'src/web/main.ts endTurn ← Math.max(counterTurns, counterWindow(curMods(), "parry"))': 1, 'src/web/main.ts endTurn ← Math.max(counterTurns, counterWindow(curMods(), "dodge"))': 1,
+  'src/web/main.ts raidEndTurn ← Math.max(counterTurns, counterWindow(curMods(), "parry"))': 1, 'src/web/main.ts raidEndTurn ← Math.max(counterTurns, counterWindow(curMods(), "dodge"))': 1,
+  "src/web/main.ts endTurn ← --": 1, "src/web/main.ts raidEndTurn ← --": 1,           // 手番ごとに1減る
+  "src/web/main.ts meleeWithPositioning ← 0": 1,                                       // 会心で使い切る
+  "src/web/main.ts clearRaidBoard ← 0": 1, "src/web/main.ts raidDefeat ← 0": 1, "src/web/main.ts enterFloor ← 0": 1, // 場面・階をまたがない
+  "src/web/main.ts gearChanged ← t.counterTurns": 1,                                   // 装備を替えたあと（engine が切り詰めた値）
+  "src/web/main.ts （関数の外） ← n": 1, "src/web/main.ts （関数の外） ← o.counter": 1, "src/web/main.ts （関数の外） ← 0": 1, // 試験用の入口（setCounter・afxSet・afxArena）
+};
+ok(same(counterSets, COUNTER_SETS), `G10 反撃の好機へ代入する箇所が表と違う: ${JSON.stringify(counterSets)}`);
+ok(same(windowNames, { "src/gear-effects.ts （関数の外）": 1, "src/gear-effects.ts counterWindow": 1, "src/gear-effects.ts onGearChanged": 1, "src/item-check.ts （関数の外）": 2 }), // 定義・engine の2関数・検査
+  `G10 好機の素の長さ（COUNTER_WINDOW）の出現が表と違う: ${JSON.stringify(windowNames)}`);
+// 装備の付け外し：画面側は wear・doff だけを呼ぶ（＝替えたあと必ず gearChanged が走る。G11）。armory.ts の関数を直接呼ぶのは、その2つの中だけ。
+const EXPOSURE_CALLS = { "src/web/main.ts stairsPrompt": 1 }; // 下り階段を降りるとき（潜行だけ）
+const WEAR_CALLS = {
+  "src/web/main.ts wear equipItem": 1, "src/web/main.ts doff unequipItem": 1, // armory.ts を直接呼ぶのは、この2つの中だけ
+  "src/web/main.ts characterCreation wear": 3,                                 // 人物を作る（支給の武器・防具・先代の品）
+  "src/web/main.ts equipPrompt wear": 1, "src/web/main.ts ascendWithRelic wear": 1, // 拾い物の窓・守り手の遺品
+  "src/web/main.ts manageBagGear wear": 1, "src/web/main.ts swapSlot wear": 1, "src/web/main.ts swapSlot doff": 1, // 装備・持ち物の窓
+  "src/web/main.ts smithReforge wear": 1, "src/web/main.ts homeDeposit doff": 1,   // 打ち直し・自宅へ預ける
+  "src/web/main.ts （関数の外） wear": 7, "src/web/main.ts （関数の外） doff": 1,  // 試験用の入口
+
+};
+ok(same(wearCalls, WEAR_CALLS), `G11 装備の付け外しを呼ぶ箇所が表と違う: ${JSON.stringify(wearCalls)}`);
+// 装備の深蝕（蝕の銘の深蝕を含む。§9.3.1 の「常時」）を課すのは、潜行の下り階段だけ＝街の防衛戦には、課す箇所が無い（G11）。
+ok(same(exposureCalls, EXPOSURE_CALLS), `G11 装備の深蝕を課す箇所が表と違う: ${JSON.stringify(exposureCalls)}`);
 ok(same(caches, { "src/web/main.ts resetFloorMemory": 1 }), `D6 階の記憶 floorCache へ代入する箇所が表と違う: ${JSON.stringify(caches)}`);
 
 if (process.argv.includes("--table")) for (const r of rows) console.log(`深度${String(r.depth).padStart(2)} 合計 ${r.total.toFixed(2)}（討伐 ${r.kill.toFixed(2)} 宝箱 ${r.chestGear.toFixed(2)} 秘宝 ${r.chestRelic.toFixed(2)} 中ボス ${r.elite.toFixed(2)}）／別枠 ${r.fixed} ＋秘宝 ${r.fixedRelic.toFixed(2)}`);
