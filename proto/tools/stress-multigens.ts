@@ -6,9 +6,10 @@
 //      migrateWorld の自己修復（selfHealDuplicateIds）が dedup＋参照追従＋継承再導出すること。
 // 実行: node --experimental-strip-types tools/stress-multigens.ts
 import {
-  newWorld, createCharacter, fossilizeCurrent, migrateWorld,
+  newWorld, createCharacter, fossilizeCurrent, migrateWorld, retireCurrent,
 } from "../src/world.ts";
 import { generateOffers } from "../src/quests.ts";
+import { equipItem, identifyOwned, lordGift, stowGear } from "../src/armory.ts";
 import { makeRng } from "../src/rng.ts";
 import type { World, Character, Fossil, Lineage, Quest } from "../src/types.ts";
 
@@ -203,6 +204,39 @@ for (let seed = 1; seed <= 30; seed++) {
   ok(again.fossils.map((f) => f.id).join(",") === idsBefore, `seed${seed}: (f) 健全 world で化石 id が変化`);
   ok(!dupIds(baseline), `seed${seed}: (f) 健全 world に重複 id`);
 }
+
+// ───────── ④ 主の名品（段階2c・G14・G21）：主を越える・受け取る・見送る・置く・預ける・装備する・死ぬ・退隠する・保存を往復する、の総当たり ─────────
+// どの順でも、世界の中の同じ名品は1つ以下で、名品があれば印がある。印は消えない。印があれば、もう出ない。
+let taken = 0, lost = 0;
+for (let seed = 1; seed <= 200; seed++) {
+  let w = newWorld(seed);
+  const rng = makeRng(seed * 101 + 7);
+  let marked = false;
+  createCharacter(w, "初代", "wanderer", { relation: "none" });
+  for (let step = 0; step < 60; step++) {
+    const ch = w.current!, bag = (ch.gearBag ??= []), mine = bag.find((it) => it.unique === "mw_pick");
+    switch (rng.int(9)) {
+      case 0: case 1: { // 主を越える → 半分は見送る
+        const g = lordGift(w, 1);
+        ok(!g === marked, `seed${seed}: ④ 印の有無と、提示の有無が合わない`);
+        if (g && rng.int(2)) { stowGear(w, g); taken++; marked = true; }
+        break;
+      }
+      case 2: if (mine && rng.int(3) === 0) { ch.gearBag = bag.filter((it) => it !== mine); lost++; } break;                                   // 置く・売る
+      case 3: if (mine) { ch.gearBag = bag.filter((it) => it !== mine); (w.stashGear ??= []).push(mine); } break;                              // 預ける
+      case 4: { const s = (w.stashGear ?? []).find((it) => it.unique === "mw_pick"); if (s) { stowGear(w, s); w.stashGear = w.stashGear!.filter((it) => it !== s); } break; } // 引き出す
+      case 5: if (mine) { identifyOwned(w, mine); const r = equipItem(w, mine); if (r.ok) { ch.gearBag = bag.filter((it) => it !== mine); if (r.prev) stowGear(w, r.prev); } } break; // 鑑定して装備
+      case 6: fossilizeCurrent(w, "anonymous", { choice: "accept" }); createCharacter(w, `次代${step}`, "wanderer", { relation: "none" }); break;
+      case 7: if (rng.int(3) === 0) { retireCurrent(w); createCharacter(w, `継ぐ者${step}`, "wanderer", { relation: "none" }); } break;
+      default: w = migrateWorld(clone(w));                                                                                                        // 保存して読み直す
+    }
+    const c = w.current!, n = [...Object.values(c.equipment), ...(c.gearBag ?? []), ...(w.stashGear ?? [])].filter((it) => it?.unique === "mw_pick").length;
+    ok(n <= 1, `seed${seed}: ④ 同じ名品が${n}つある`);
+    ok(n === 0 || (w.lordGifts ?? []).includes("mw_pick"), `seed${seed}: ④ 名品があるのに、受け取りの印が無い`);
+    ok((w.lordGifts ?? []).filter((id) => id === "mw_pick").length === (marked ? 1 : 0), `seed${seed}: ④ 受け取りの印が消えた・増えた（G21）`);
+  }
+}
+ok(taken > 150 && taken <= 200 && lost > 10, `④ 総当たりが、受け取りと喪失の両方を踏んでいない（受け取り ${taken}・置いた ${lost}）`);
 
 console.log(`== stress-multigens : ${CHECKS} checks ==`);
 if (FAIL > 0) {

@@ -1,7 +1,8 @@
 // 成長と派生値（4-11F②）。ステ4種 → 最大HP・近接ダメージ・深蝕耐性、撃破XP→レベル選択成長。
 // UIに依存しない純ロジック。web/CLI/demo で共有する。
 
-import type { Character, Stats } from "./types.ts";
+import { freeHiddenSlots } from "./gear-effects.ts";
+import type { Character, Item, Stats } from "./types.ts";
 
 export const BASE_STATS: Stats = { body: 2, power: 2, reason: 2, heart: 2 };
 
@@ -21,6 +22,26 @@ export const maxHp = (ch: Character) => {
 export const PACK_BASE = 10;
 export const packCapacity = (ch: Character) =>
   PACK_BASE + Math.floor(ch.level / 3) + (ch.equipment?.bag?.capacity ?? 0);
+/** 荷物の使用量。消耗品は枠の数、武具は点数で数える。装備している鞄が「行商の天秤」なら、未鑑定の品を決まった数だけ数えない。 */
+function usedBy(ch: Character, stacks: number, gear: readonly Item[]): number {
+  const hidden = gear.filter((it) => it.unidentified).length;
+  return stacks + gear.length - Math.min(hidden, freeHiddenSlots(ch.equipment));
+}
+export const packUsed = (ch: Character): number => usedBy(ch, ch.inventory?.length ?? 0, ch.gearBag ?? []);
+/** その武具を、いまの荷物に足せるか（枠を使わない品なら、満杯でも足せる）。 */
+export function packFits(ch: Character, item: Item): boolean {
+  const after = usedBy(ch, ch.inventory?.length ?? 0, [...(ch.gearBag ?? []), item]);
+  return after <= packCapacity(ch) || after <= packUsed(ch);
+}
+/** 荷物の武具 out を手放せば、into（武具か、消耗品の新しい枠）を足せるか。枠を使っていない品を手放しても、枠は空かない。
+ *  すでに容量を超えているとき（鞄を替えた・鑑定した）は、いまより増えなければ足せる。 */
+export function packFitsAfterDrop(ch: Character, out: Item, into: Item | "consumable"): boolean {
+  const rest = (ch.gearBag ?? []).filter((it) => it !== out), stacks = ch.inventory?.length ?? 0;
+  const after = into === "consumable" ? usedBy(ch, stacks + 1, rest) : usedBy(ch, stacks, [...rest, into]);
+  return after <= Math.max(packCapacity(ch), packUsed(ch));
+}
+/** 消耗品の枠の上限＝容量から、武具が使っている枠を引いた数（grantConsumable に渡す）。 */
+export const consumableSlots = (ch: Character): number => packCapacity(ch) - (packUsed(ch) - (ch.inventory?.length ?? 0));
 /** 自宅の保管庫（持ち物 Phase3）。総容量＝消耗品スタック＋装備の合計枠（H&Sの収集＝現代H&Sの1タブ相当60）。
  *  世代交代で次代へ残るのは消耗品・装備それぞれ STASH_INHERIT 枠まで（残りは失われる）。 */
 export const STASH_CAP = 60;

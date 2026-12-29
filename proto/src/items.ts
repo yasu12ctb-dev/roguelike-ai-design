@@ -4,7 +4,7 @@
 // 未鑑定で出るのは、銘つきの品と名品だけ（G4）。未鑑定の品は装備できず（G5）、name は見えている部分だけの名前になっている（G6）。
 // 効果の適用は progression.ts（派生値）と web/main.ts（盤面）。銘の効き目の量と発動源は gear-effects.ts の表（G10）。ここは定義と抽選・鑑定・表示。
 
-import { affixDesc } from "./gear-effects.ts";
+import { affixDesc, uniqueDesc } from "./gear-effects.ts";
 import type { Rng } from "./rng.ts";
 import type { Character, Item, ItemSlot } from "./types.ts";
 
@@ -25,8 +25,15 @@ interface Template {
   dmg?: number; reduce?: number; relic?: Item["relic"]; proc?: Item["proc"]; capacity?: number; reach?: number; sweep?: boolean; exposurePerTurn?: number;
   oddity?: boolean; // 異物＝蝕む基。基の名前は見えるので、未鑑定にはならない（段階2）
   exclusive?: boolean; // 秘宝＝通常の宝箱/討伐/店頭抽選には出さない。深層レアドロップ／統治者の大命の褒賞でのみ入手（2026-07-03）。
-  granted?: boolean;   // 抽選にも秘宝の抽選にも出ない基。決まった場面で渡すだけ（奉献の聖遺物）
+  granted?: boolean;   // 抽選にも秘宝の抽選にも出ない基。決まった場面で渡すだけ（奉献の聖遺物・段階2からの名品）
+  // 名品（設計書 §9.4）：id があれば名品。銘は付かない・未鑑定では枠しか見えない・依頼に納められない。挙動は gear-effects.ts の表（id で引く）
+  unique?: string;
+  section?: number;    // 名品の区切り（1＝深度1〜10）。秘宝18点の割り振りは段階4＝未設定
+  from?: UniqueFrom;   // 名品の入手先
+  lore?: string;       // 名品の由来の一行（図鑑で読む＝2d）
 }
+/** 名品の入手先。lord＝その区切りの主を越える／trade＝冒険者との取引（段階3＝いまは手に入らない）。 */
+export type UniqueFrom = "lord" | "trade";
 
 // 実装の正。新装備はここに足すだけで宝箱/ボスドロップに乗る（銘・+N は自動で付与される）。
 const TEMPLATES: Template[] = [
@@ -102,28 +109,40 @@ const TEMPLATES: Template[] = [
   // exclusive:true＝通常の宝箱/討伐/店頭抽選には出さない（rollItem/rollItemOfSlot で除外＝golden 不変）。
   // ★攻撃/防御は控えめ・価値は「店に無い特殊効果」に置く＝数値インフレでバランスを崩さない。多くは蝕む。
   // 効果の適用は web（applyWeaponProc/applyArmorProc/relic フック）。深層で真価を発揮する。
-  { slot: "weapon", name: "雷鳴の魔剣",   minDepth: 20, dmg: 3, proc: "arc",    exposurePerTurn: 0.02, exclusive: true }, // 連鎖/遠距離
-  { slot: "weapon", name: "業炎の魔刀",   minDepth: 20, dmg: 3, proc: "blast",  exposurePerTurn: 0.02, exclusive: true }, // 範囲（半径2）
-  { slot: "weapon", name: "貫きの長刀",   minDepth: 20, dmg: 4, proc: "pierce", exclusive: true }, // 直線の遠距離リーチ
-  { slot: "weapon", name: "氷結の魔杖",   minDepth: 20, dmg: 2, proc: "freeze", exclusive: true }, // 範囲凍結＋鈍化（無力化）
-  { slot: "weapon", name: "吸命の魔剣",   minDepth: 20, dmg: 3, proc: "drain",  exposurePerTurn: 0.02, exclusive: true }, // 魔法吸収（回復）
-  { slot: "weapon", name: "布都の神槍",   minDepth: 20, dmg: 4, reach: 2, proc: "stun", exposurePerTurn: -0.015, exclusive: true }, // 伝説槍＝荒ぶるものを鎮める神威（当て止め）＋携えるだけで深蝕を薄める浄性（魔剣系の蝕と対）
-  { slot: "weapon", name: "迦具土の焔槍", minDepth: 20, dmg: 3, reach: 2, proc: "blast", exposurePerTurn: 0.02, exclusive: true }, // 伝説槍＝母神を焼いた荒ぶる火（爆炎＝半径2の余波）＝業炎の魔刀の槍版・破壊の代償に蝕
-  { slot: "weapon", name: "天照の大御槍", minDepth: 20, dmg: 5, reach: 2, proc: "cleave", exclusive: true }, // 伝説槍＝主神の威光（攻5＝全武器最高の別格）・光の薙ぎ＋reach2＝v0.131.0で浄性(-0.02)を撤去（欠点ゼロの是正・最強キットではあるが浄化なし）
-  { slot: "armor",  name: "反射結界の鎧", minDepth: 20, reduce: 3, proc: "reflectall", exposurePerTurn: 0.02, exclusive: true }, // 近接も遠距離も反射
-  { slot: "armor",  name: "虚無の法衣",   minDepth: 20, reduce: 3, proc: "negate", exclusive: true }, // 一定確率で完全無効
-  { slot: "armor",  name: "疾風の外套",   minDepth: 20, reduce: 3, proc: "hasten", exclusive: true }, // 進入時ヘイスト
-  { slot: "armor",  name: "深淵順応の鎧", minDepth: 20, reduce: 3, proc: "adapt",  exclusive: true }, // 深蝕蓄積を大幅軽減
-  { slot: "armor",  name: "贖罪の白鎧",   minDepth: 20, reduce: 3, proc: "purge",  exposurePerTurn: -0.015, exclusive: true }, // 被弾で深蝕を強く祓う
-  { slot: "relic",  name: "秘術の宝冠",   minDepth: 20, relic: "spellcrown", exposurePerTurn: 0.02, exclusive: true }, // 術ダメ大幅増＋術コスト減
-  { slot: "relic",  name: "転移の護符",   minDepth: 20, relic: "blink",   exclusive: true }, // 致死で安全地帯へ転移（潜行1回）
-  { slot: "relic",  name: "時詠みの懐中時計", minDepth: 20, relic: "timeslip", exclusive: true }, // 被弾を低確率で完全回避
-  { slot: "relic",  name: "探査の水晶",   minDepth: 20, relic: "farsight", exclusive: true }, // 進入時に地図/宝/化石を開示
-  { slot: "relic",  name: "金蔓の指輪",   minDepth: 20, relic: "goldvein", exposurePerTurn: 0.02, exclusive: true }, // 拾う金貨大幅増
+  { slot: "weapon", name: "雷鳴の魔剣",   minDepth: 20, dmg: 3, proc: "arc",    exposurePerTurn: 0.02, exclusive: true, unique: "mw_thunder" }, // 連鎖/遠距離
+  { slot: "weapon", name: "業炎の魔刀",   minDepth: 20, dmg: 3, proc: "blast",  exposurePerTurn: 0.02, exclusive: true, unique: "mw_blaze" }, // 範囲（半径2）
+  { slot: "weapon", name: "貫きの長刀",   minDepth: 20, dmg: 4, proc: "pierce", exclusive: true, unique: "mw_piercer" }, // 直線の遠距離リーチ
+  { slot: "weapon", name: "氷結の魔杖",   minDepth: 20, dmg: 2, proc: "freeze", exclusive: true, unique: "mw_frost" }, // 範囲凍結＋鈍化（無力化）
+  { slot: "weapon", name: "吸命の魔剣",   minDepth: 20, dmg: 3, proc: "drain",  exposurePerTurn: 0.02, exclusive: true, unique: "mw_drain" }, // 魔法吸収（回復）
+  { slot: "weapon", name: "布都の神槍",   minDepth: 20, dmg: 4, reach: 2, proc: "stun", exposurePerTurn: -0.015, exclusive: true, unique: "mw_futsu" }, // 伝説槍＝荒ぶるものを鎮める神威（当て止め）＋携えるだけで深蝕を薄める浄性（魔剣系の蝕と対）
+  { slot: "weapon", name: "迦具土の焔槍", minDepth: 20, dmg: 3, reach: 2, proc: "blast", exposurePerTurn: 0.02, exclusive: true, unique: "mw_kagutsuchi" }, // 伝説槍＝母神を焼いた荒ぶる火（爆炎＝半径2の余波）＝業炎の魔刀の槍版・破壊の代償に蝕
+  { slot: "weapon", name: "天照の大御槍", minDepth: 20, dmg: 5, reach: 2, proc: "cleave", exclusive: true, unique: "mw_amaterasu" }, // 伝説槍＝主神の威光（攻5＝全武器最高の別格）・光の薙ぎ＋reach2＝v0.131.0で浄性(-0.02)を撤去（欠点ゼロの是正・最強キットではあるが浄化なし）
+  { slot: "armor",  name: "反射結界の鎧", minDepth: 20, reduce: 3, proc: "reflectall", exposurePerTurn: 0.02, exclusive: true, unique: "mw_mirror" }, // 近接も遠距離も反射
+  { slot: "armor",  name: "虚無の法衣",   minDepth: 20, reduce: 3, proc: "negate", exclusive: true, unique: "mw_void" }, // 一定確率で完全無効
+  { slot: "armor",  name: "疾風の外套",   minDepth: 20, reduce: 3, proc: "hasten", exclusive: true, unique: "mw_gale" }, // 進入時ヘイスト
+  { slot: "armor",  name: "深淵順応の鎧", minDepth: 20, reduce: 3, proc: "adapt",  exclusive: true, unique: "mw_adapt" }, // 深蝕蓄積を大幅軽減
+  { slot: "armor",  name: "贖罪の白鎧",   minDepth: 20, reduce: 3, proc: "purge",  exposurePerTurn: -0.015, exclusive: true, unique: "mw_atone" }, // 被弾で深蝕を強く祓う
+  { slot: "relic",  name: "秘術の宝冠",   minDepth: 20, relic: "spellcrown", exposurePerTurn: 0.02, exclusive: true, unique: "mw_crown" }, // 術ダメ大幅増＋術コスト減
+  { slot: "relic",  name: "転移の護符",   minDepth: 20, relic: "blink",   exclusive: true, unique: "mw_blink" }, // 致死で安全地帯へ転移（潜行1回）
+  { slot: "relic",  name: "時詠みの懐中時計", minDepth: 20, relic: "timeslip", exclusive: true, unique: "mw_watch" }, // 被弾を低確率で完全回避
+  { slot: "relic",  name: "探査の水晶",   minDepth: 20, relic: "farsight", exclusive: true, unique: "mw_crystal" }, // 進入時に地図/宝/化石を開示
+  { slot: "relic",  name: "金蔓の指輪",   minDepth: 20, relic: "goldvein", exposurePerTurn: 0.02, exclusive: true, unique: "mw_vein" }, // 拾う金貨大幅増
   // ── 渡すだけの基（granted）＝どの抽選にも出ない。奉献の試練で佩用を選んだときに forgeItem で作る（4-13D・G5）。
   { slot: "relic",  name: "奉献の聖遺物", minDepth: 50, relic: "calm", granted: true },
+  // ── 名品（段階2c・§9.4）＝第1区切りの5点のうち、段階2で作る2点。granted＝どの抽選にも出ない。残りの3点（坑道灯・落盤除けの胴・関守の鍵束）は段階3。
+  //    数字は、出る深さの普通の基の最大以下（G13。src/item-check.ts）。強さは挙動の側に置く。
+  { slot: "weapon", name: "崩し鶴嘴",   minDepth: 10, dmg: 2, granted: true, unique: "mw_pick", section: 1, from: "lord",
+    lore: "坑を拓いた者たちの鶴嘴。岩を背にした相手ほど、よく砕く。" },
+  { slot: "bag",    name: "行商の天秤", minDepth: 10, capacity: 3, granted: true, unique: "mw_scale", section: 1, from: "trade",
+    lore: "正体の知れぬ品を片皿に載せると、なぜか釣り合う。" },
 ];
 const TEMPLATE_BY_NAME = new Map(TEMPLATES.map((t) => [t.name, t]));
+/** その区切りの主の名品の id（無ければ null）。 */
+export function lordUniqueId(section: number): string | null {
+  return TEMPLATES.find((t) => t.unique && t.from === "lord" && t.section === section)?.unique ?? null;
+}
+/** 主から受け取る名品か（受け取りの印 world.lordGifts の対象）。 */
+export const isLordUnique = (id: string | null | undefined): boolean => !!id && TEMPLATES.some((t) => t.unique === id && t.from === "lord");
 
 /** 秘宝（exclusive）の基名一覧（スロット別）。web の深層レアドロップ／大命褒賞が forgeItem で直接出す。 */
 export function artifactBaseNames(slot?: ItemSlot): string[] {
@@ -220,14 +239,15 @@ function fromTemplate(t: Template, affix: Affix | null = null, enchant = 0): Ite
   if (t.capacity) item.capacity = t.capacity;
   if (exp) item.exposurePerTurn = exp;
   if (affix) item.affix = affix.key;
+  if (t.unique) item.unique = t.unique; // 名品であることも基テンプレ由来
   if (enc) item.enchant = enc;
   item.name = trueName(item);
   return item;
 }
 
 /** 基(base)の一覧（名・スロット）。受理テスト（往復一致）や鋳造所量産の足場に使う。 */
-export function baseList(): { name: string; slot: ItemSlot; exclusive: boolean; granted: boolean }[] {
-  return TEMPLATES.map((t) => ({ name: t.name, slot: t.slot, exclusive: !!t.exclusive, granted: !!t.granted }));
+export function baseList(): { name: string; slot: ItemSlot; minDepth: number; exclusive: boolean; granted: boolean; unique: string | null; section: number | null }[] {
+  return TEMPLATES.map((t) => ({ name: t.name, slot: t.slot, minDepth: t.minDepth, exclusive: !!t.exclusive, granted: !!t.granted, unique: t.unique ?? null, section: t.section ?? null }));
 }
 /** その基に付けられる銘のキー（付かない基なら空）。 */
 export function affixKeysFor(baseName: string): string[] {
@@ -300,6 +320,11 @@ function conceal(it: Item): Item {
   it.unidentified = true;
   it.name = hiddenName(it);
   return it;
+}
+/** 名品を、未鑑定で作る（宝箱と主の秘宝・主の名品）。名品でない基なら null。強化は隠れる（枠しか見えない）。 */
+export function forgeUnidentifiedUnique(id: string, enchant = 0): Item | null {
+  const t = TEMPLATES.find((x) => x.unique === id);
+  return t ? conceal(fromTemplate(t, null, enchant)) : null;
 }
 /** 鑑定済みにし、伏せていた name を本当の名前へ戻す。未鑑定の旗を下ろすのは、ここだけ。鑑定したなら true。 */
 export function identify(it: Item): boolean {
@@ -491,7 +516,7 @@ const PROC_DESC: Record<NonNullable<Item["proc"]>, string> = {
   arc: "雷撃（別の敵へ連鎖・遠距離）", blast: "炎の範囲（半径2）", pierce: "貫通（直線の奥も打つ）", freeze: "凍結（範囲を無力化）", drain: "吸命（与ダメを回復）",
   reflectall: "反射結界（近接も遠距離も返す）", negate: "無効化（確率で一撃を0に）", hasten: "疾風（進入時ヘイスト）", adapt: "深淵順応（深蝕を大幅軽減）", purge: "浄化（被弾で深蝕を強く祓う）",
 };
-/** 効果の説明（鑑定済み前提）。銘つきの品は、銘の挙動の一行を足す（未鑑定の品は visiblePart が銘を伏せるので、ここへは銘が来ない。G6）。 */
+/** 効果の説明（鑑定済み前提）。銘つきの品は銘の、名品は名品の挙動の一行を足す（未鑑定の品は visiblePart が銘を伏せるので、ここへは銘が来ない。G6）。 */
 export function itemPower(it: Item): string {
   let s: string;
   if (it.slot === "weapon") s = `攻＋${it.dmg ?? 0}${it.reach && it.reach >= 2 ? "・十字2マス貫通（斜め・踏み込み不可）" : ""}${it.sweep ? "・薙ぎ払い（2マス先の横3マスを薙ぐ・十字4方向・隣接は死角）" : ""}${it.proc ? `・${PROC_DESC[it.proc] ?? "発動効果"}` : ""}`;
@@ -500,6 +525,8 @@ export function itemPower(it: Item): string {
   else s = (it.relic && RELIC_DESC[it.relic]) || "遺物";
   const ad = affixDesc(it.affix);
   if (ad) s += `・${ad}`;
+  const ud = uniqueDesc(it.unique);
+  if (ud) s += `・${ud}`;
   if (it.exposurePerTurn) s += it.exposurePerTurn > 0 ? "・装備中わずかに深蝕＋" : "・装備中わずかに深蝕−";
   return s;
 }
@@ -557,6 +584,11 @@ export function appraisalFee(it: Item): number {
   return !it.unidentified ? 0 : it.unique ? APPRAISE_FEE_UNIQUE : APPRAISE_FEE_AFFIX;
 }
 
+/** golden の指紋用：名品の表（id・基の名前・枠・数字・強化の付く前の深蝕・区切り・入手先）。 */
+export function uniqueTableRows(): string[] {
+  return TEMPLATES.filter((t) => t.unique).map((t) => [t.unique, t.name, t.slot, t.minDepth, t.dmg ?? 0, t.reduce ?? 0, t.capacity ?? 0, t.relic ?? "", t.proc ?? "", t.reach ?? 0, t.sweep ? 1 : 0,
+    Math.round((t.exposurePerTurn ?? 0) * 1000), t.exclusive ? 1 : 0, t.section ?? 0, t.from ?? ""].join("|"));
+}
 /** golden の指紋用：銘の表（キー・類・対象・出はじめ・重み・深蝕）。 */
 export function affixTableRows(): string[] {
   return AFFIXES.map((a) => [a.key, a.name, a.klass, a.slots.join("+"), (a.classes ?? []).join("+"), a.minDepth, a.weight, Math.round((a.exposureAdd ?? 0) * 1000)].join("|"));

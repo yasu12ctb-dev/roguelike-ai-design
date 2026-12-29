@@ -4,24 +4,27 @@
 //   G7 （基・銘・強化）から作り直すと一致・打ち直しが印を保つ／G8 知らない銘・基で例外を出さない。G9 は golden と determinism。
 //   段階2の 2b：G10 銘の効き目は engine の1つの表から出る／G11 銘は潜行中に装備している間だけ効く（荷物・防衛戦では素。外すと一時の状態が消える）／
 //   G12 の engine の分（発動源を取り違えると量が出ない）。画面側の分は tools/e2e-affix.mjs。
-//   名品（unique）の組の G6・G13 以降は、名品の表が入る 2c で足す。
+//   段階2の 2c：名品の組の G2・G4・G6・G7・G10・G11／G13 名品の数字は出る深さの普通の基の最大以下／G14 主の名品は世界ごとに1回・依頼は名品を数えない選ばない。
+//   画面側の分は tools/e2e-masterwork.mjs・tools/e2e-quest-items.mjs。
 // 実行：node --experimental-strip-types src/item-check.ts
-import { equipItem, identifyOwned, unequipItem } from "./armory.ts";
+import { equipItem, identifyOwned, lordGift, lordGiftOpen, stowGear, unequipItem } from "./armory.ts";
 import {
-  AFFIXES, AFFIX_CHANCE, AFFIX_CHANCE_BOSS, AFFIX_ENCHANT_CHANCE, APPRAISE_FEE_AFFIX, affixKeysFor, appraisalFee, baseList, canEquip,
+  AFFIXES, AFFIX_CHANCE, AFFIX_CHANCE_BOSS, AFFIX_ENCHANT_CHANCE, APPRAISE_FEE_AFFIX, APPRAISE_FEE_UNIQUE, affixKeysFor, artifactBaseNames, dropTableNames, forgeUnidentifiedUnique, isLordUnique, lordUniqueId, appraisalFee, baseList, canEquip,
   enchantUp, forgeItem, identify, itemByName, itemPower, itemWeaponClass, rollItem, rollItemOfSlot, visibleLabel, visiblePower,
   visibleShort, visibleValue, weaponClassEntryDepth, oddmentsPrice, oddmentsTier, sellPrice,
   MERCHANT_SELL_MUL, SMITH_SELL_MUL, UNIDENTIFIED_VALUE_MUL,
 } from "./items.ts";
 import {
-  AFFIX_AMOUNT_NAMES, GEAR_TRIGGERS, COUNTER_WINDOW, affixDesc, affixEffect, affixEffectRows, counterWindow, effectAffixKeys, gearMods, lungeCritGrant, meleeAffix,
+  AFFIX_AMOUNT_NAMES, GEAR_TRIGGERS, COUNTER_WINDOW, affixDesc, affixEffect, affixEffectRows, counterWindow, effectAffixKeys, effectUniqueIds, freeHiddenSlots, uniqueDesc, uniqueEffectRows, gearMods, lungeCritGrant, meleeAffix,
   nimbleCooldown, nimbleGrant, onGearChanged, parryAffix, parryDivisor, type AffixAmounts, type GearMods, type GearTrigger,
 } from "./gear-effects.ts";
-import { MONSTER_KINDS, resolveMonsters, type Floor, type Monster } from "./dungeon.ts";
-import { rollBossGear, rollChest, rollKillGear } from "./loot.ts";
+import { MONSTER_KINDS, besideWall, lordSection, resolveMonsters, type Floor, type Monster } from "./dungeon.ts";
+import { rollArtifact, rollBossGear, rollChest, rollKillGear } from "./loot.ts";
+import { questHave, questItemMatch, questPick } from "./quests.ts";
+import { createCharacter, fossilizeCurrent, newWorld, retireCurrent } from "./world.ts";
 import { makeRng } from "./rng.ts";
-import { BASE_STATS, RELIC_VIGOR_HP, meleeDmg, maxHp, armorReduce, effectiveReason, equipExposure, xpMul } from "./progression.ts";
-import type { Character, Item, World } from "./types.ts";
+import { BASE_STATS, RELIC_VIGOR_HP, meleeDmg, maxHp, armorReduce, effectiveReason, equipExposure, xpMul, consumableSlots, packCapacity, packFits, packFitsAfterDrop, packUsed } from "./progression.ts";
+import type { Character, Item, Quest, World } from "./types.ts";
 
 let pass = 0, fail = 0;
 const seen = new Set<string>();
@@ -37,6 +40,7 @@ const sig = (it: Item) =>
   JSON.stringify({ s: it.slot, b: it.baseName, a: it.affix ?? null, e: it.enchant ?? 0, d: it.dmg ?? 0, r: it.reduce ?? 0, x: it.exposurePerTurn ?? 0,
     c: it.capacity ?? 0, rel: it.relic ?? null, p: it.proc ?? null, reach: it.reach ?? 0, sw: it.sweep ?? false, u: it.unique ?? null });
 const bases = baseList();
+const SLOT_NAME = { weapon: "武器", armor: "防具", relic: "遺物", bag: "鞄" } as const;
 const gear = bases.filter((b) => (b.slot === "weapon" || b.slot === "armor") && !b.exclusive && !b.granted);
 const noAffix = bases.filter((b) => b.slot === "relic" || b.slot === "bag" || b.exclusive || b.granted);
 
@@ -149,11 +153,12 @@ console.log("== G3・G4・G2・G7 抽選（深度1〜50 × 通常/主 × 2万回
       for (const boss of ["area", "gate", "elite"] as const) {
         const g = rollBossGear(depth, boss, rng, trail);
         if (g.gear) check(g.gear, `${boss} D${depth}`);
-        if (g.artifact) { ok(!g.artifact.affix && !g.artifact.unidentified, "秘宝は銘を持たず、鑑定済みで出る（名品の枠は 2c）", g.artifact.name); rolls++; }
+        if (g.artifact) { ok(!g.artifact.affix && !!g.artifact.unique && !!g.artifact.unidentified && g.artifact.name === `ただならぬ気配の${SLOT_NAME[g.artifact.slot]}`, "G4 主の秘宝は、名品として未鑑定で出る（銘は無い）", g.artifact.name); rolls++; }
       }
       trail.floors = i % 5 === 4 ? 3 : 0;
       const c = rollChest<string, string>(depth, rng, trail, { keepsake: () => null, story: () => null });
       if (c.kind === "gear") check(c.item, `宝箱 D${depth}`);
+      if (c.kind === "artifact") ok(!c.item.affix && !!c.item.unique && !!c.item.unidentified, "G4 宝箱の秘宝は、名品として未鑑定で出る（銘は無い）", c.item.name);
     }
   }
   console.log(`  （${rolls} 個の品を検査）`);
@@ -321,7 +326,7 @@ const NO_GEAR: GearMods = gearMods({ weapon: null, armor: null }, "dive");
     "挙動の表のキーと、銘の表のキーが1対1", effectAffixKeys().filter((k) => !AFFIXES.some((a) => a.key === k)).join(","));
   ok(Object.keys(EXPECT).length === 23 && AFFIXES.every((a) => !!EXPECT[a.key]), "期待値の表が23種を覆う");
   ok(affixEffectRows().length === Object.values(EXPECT).reduce((n, e) => n + Object.keys(e.amounts).length, 0), "挙動の表に、期待値に無い量が1つも無い", `${affixEffectRows().length}`);
-  const usedNames = new Set(Object.values(EXPECT).flatMap((e) => Object.keys(e.amounts)));
+  const usedNames = new Set([...Object.values(EXPECT).flatMap((e) => Object.keys(e.amounts)), "wallMul"]); // wallMul＝名品「崩し鶴嘴」
   ok(same(usedNames, new Set(AFFIX_AMOUNT_NAMES)) && usedNames.size === AFFIX_AMOUNT_NAMES.length && AFFIX_AMOUNT_NAMES.every((n) => usedNames.has(n)), "量の名前の一覧と、表で使う名前が一致する", AFFIX_AMOUNT_NAMES.filter((n) => !usedNames.has(n)).join(","));
   for (const a of AFFIXES) {
     const e = EXPECT[a.key], it = affixed(a.key);
@@ -350,7 +355,7 @@ const NO_GEAR: GearMods = gearMods({ weapon: null, armor: null }, "dive");
 
   // 近接が当たった：条件の判定は engine（半分以下・無傷・主か関所）
   const M = (key: string | null, ctx: Partial<Parameters<typeof meleeAffix>[1]> = {}) =>
-    meleeAffix(key ? gearMods(wearing(affixed(key)), "dive") : NO_GEAR, { targetHp: 30, targetMaxHp: 40, selfHp: 30, selfMaxHp: 40, boss: undefined, ...ctx });
+    meleeAffix(key ? gearMods(wearing(affixed(key)), "dive") : NO_GEAR, { targetHp: 30, targetMaxHp: 40, selfHp: 30, selfMaxHp: 40, byWall: false, boss: undefined, ...ctx });
   ok(same(M(null), { mul: 1, flankMul: null, crit: false, weakTurns: 0 }), "銘なしの近接は素（倍率1・挟撃そのまま・会心なし・弱体なし）");
   ok(M("hunt", { targetHp: 20 }).mul === 1.25 && M("hunt", { targetHp: 21 }).mul === 1 && M("hunt", { selfHp: 1 }).mul === 1, "狩りの：敵の体力が半分以下のときだけ ×1.25");
   ok(M("grit", { selfHp: 20 }).mul === 1.25 && M("grit", { selfHp: 21 }).mul === 1 && M("grit", { targetHp: 1 }).mul === 1, "粘りの：自分の体力が半分以下のときだけ ×1.25");
@@ -359,7 +364,7 @@ const NO_GEAR: GearMods = gearMods({ weapon: null, armor: null }, "dive");
   ok(M("flank").flankMul === 1.35 && M("hunt").flankMul === null, "挟みの：挟撃の倍率が 1.35");
   ok(M("cursing").weakTurns === 3 && M("hunt").weakTurns === 0, "呪詛の：弱体3手");
   for (const a of AFFIXES) if (!["hunt", "grit", "quell", "firstcut", "flank", "cursing"].includes(a.key))
-    ok(same(M(a.key, { targetHp: 40, selfHp: 1, boss: "area" }), { mul: 1, flankMul: null, crit: false, weakTurns: 0 }), `G12 ${a.name} は「近接が当たった」で何もしない`);
+    ok(same(M(a.key, { targetHp: 40, selfHp: 1, byWall: true, boss: "area" }), { mul: 1, flankMul: null, crit: false, weakTurns: 0 }), `G12 ${a.name} は「近接が当たった」で何もしない`);
   // 武器の銘と防具の銘は、同じ発動源でも両方効く
   const both = gearMods(wearing(affixed("riposte"), affixed("guard")), "dive");
   ok(same(affixEffect(both, "parry"), { riposteMul: 1, parryDiv: 3 }), "武器と防具の銘は、同じ発動源で両方効く（返しの＋受けの）");
@@ -444,7 +449,7 @@ console.log("== G8 知らない銘のキー・知らない基でも例外を出�
         ok(mods.weapon === null && mods.armor === null, `G8 知らない銘・枠の合わない銘は効かない: ${it.id}`);
         for (const t of GEAR_TRIGGERS) affixEffect(mods, t);
         counterWindow(mods, "dodge"); counterWindow(mods, "ranged_dodge"); parryDivisor(mods, "plain"); parryAffix(mods, "charge"); onGearChanged({ counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 }, mods, "armor");
-        meleeAffix(mods, { targetHp: 1, targetMaxHp: 1, selfHp: 1, selfMaxHp: 1, boss: undefined });
+        meleeAffix(mods, { targetHp: 1, targetMaxHp: 1, selfHp: 1, selfMaxHp: 1, byWall: true, boss: undefined });
       }
       ok(affixDesc("sharp") === "" && affixDesc(null) === "" && affixDesc(undefined) === "", "G8 知らない銘の説明は空");
       ok(Number.isFinite(visibleValue(it)), `G8 売値が数になる: ${it.id}`);
@@ -455,6 +460,165 @@ console.log("== G8 知らない銘のキー・知らない基でも例外を出�
     ok(!threw, `G8 例外を出さない: ${it.id}`, threw);
   }
   ok(enchantUp(odd[0]) === null, "知らない銘の品は打ち直さない（数字を勝手に作り直さない）");
+}
+
+console.log("== 段階2c：名品の表（G2・G6・G7・G13） ==");
+const uniques = bases.filter((b) => !!b.unique);
+{
+  ok(uniques.length === 20 && new Set(uniques.map((b) => b.unique)).size === 20, "名品は20点（段階2で作る2点と、枠に載せた秘宝18点）で、id が重ならない", `${uniques.length}`);
+  ok(uniques.every((b) => /^mw_/.test(b.unique!)) && !AFFIXES.some((a) => /^mw_/.test(a.key)), "名品の id は mw_ で始まり、銘のキーと重ならない");
+  ok(uniques.filter((b) => b.exclusive).length === 18 && bases.every((b) => !b.exclusive || !!b.unique), "秘宝18点の全部が、名品の枠に載っている");
+  // 崩し鶴嘴と行商の天秤は、どの抽選にも、秘宝の抽選にも出ない
+  const made = uniques.filter((b) => !b.exclusive).map((b) => b.name);
+  ok(made.join() === "崩し鶴嘴,行商の天秤", "段階2で作る名品は、崩し鶴嘴と行商の天秤だけ", made.join());
+  for (const nm of made) {
+    ok(!artifactBaseNames().includes(nm), `秘宝の抽選に出ない: ${nm}`);
+    for (let d = 1; d <= 50; d++) ok(!dropTableNames(d).includes(nm) && !dropTableNames(d, { boss: true }).includes(nm), `ドロップ表に無い: ${nm}`);
+  }
+  for (const sl of ["weapon", "bag"] as const) for (let i = 0, rng = makeRng(0x2c000000); i < 3000; i++) ok(!rollItemOfSlot(1 + rng.int(50), rng, sl).unique, "店の棚に名品は並ばない");
+  // 大命の褒賞だけは鑑定済み（人が渡す品）。乱数の消費は同じ＝同じ品が出る
+  for (let s = 1; s <= 200; s++) {
+    const deep = 20 + makeRng(s).int(31), a = rollArtifact(deep, makeRng(s))!, b = rollArtifact(deep, makeRng(s), { known: true })!;
+    ok(!!a.unidentified && !b.unidentified && sig(a) === sig(b), "大命の褒賞の秘宝だけ鑑定済みで、中身の抽選は同じ", `${a.baseName}/${b.baseName}`);
+  }
+  // G6：同じ枠の名品は、種類も強化も違っても、見えるものが全部同じ
+  let groups = 0;
+  for (const sl of ["weapon", "armor", "relic", "bag"] as const) {
+    const shown = new Set<string>();
+    for (const b of uniques.filter((x) => x.slot === sl)) for (const enc of [0, 1, 3]) {
+      const it = forgeUnidentifiedUnique(b.unique!, enc)!;
+      shown.add([it.name, visibleLabel(it), visiblePower(it), visibleShort(it), visibleValue(it), appraisalFee(it), sellPrice(it, SMITH_SELL_MUL)].join(" | ")); groups++;
+      ok(!visibleLabel(it).includes(b.name) && !visiblePower(it).includes(uniqueDesc(b.unique) || "\0") && appraisalFee(it) === APPRAISE_FEE_UNIQUE && !canEquip(it), `G6 未鑑定の名品は、名前も挙動も見えず、装備できず、鑑定料は 30: ${b.name}`, visibleLabel(it));
+      const known = forgeItem(b.name, null, enc)!;
+      ok(identify(it) && it.name === known.name && sig(it) === sig(known) && itemPower(it) === itemPower(known), `G7 鑑定すると、（名品・強化）から作った品と一致する: ${b.name}+${enc}`, it.name);
+    }
+    ok(shown.size === 1, `G6 同じ枠の名品は、名前・説明・売値・鑑定料が全部同じ: ${sl}`, [...shown].join(" / "));
+  }
+  console.log(`  （${groups} 個の未鑑定の名品）`);
+  const pick = forgeItem("崩し鶴嘴", null, 0)!, up = enchantUp(pick)!;
+  ok(up.unique === "mw_pick" && up.dmg === 3 && up.name === "崩し鶴嘴+1" && enchantUp(forgeItem("行商の天秤", null, 0)!) === null, "G7 名品も打ち直せる（名品のまま）。鞄は打ち直せない", up.name);
+  ok(itemWeaponClass(pick) === "melee", "崩し鶴嘴は剣の間合い");
+  ok(forgeUnidentifiedUnique("mw_nope") === null && forgeUnidentifiedUnique("") === null, "知らない名品の id からは作らない（null）");
+  // G13：区切りの決まった名品の数字は、その深さまでに出る普通の基の最大以下。数字そのものも、設計書 §9.4 の表と一致する。
+  //   秘宝18点は対象外＝数字は段階4まで変えない（§8。天照の大御槍の攻撃5は、普通の基の最大4を超えている）。
+  const WANT: Record<string, { dmg?: number; reduce?: number; capacity?: number }> = { mw_pick: { dmg: 2 }, mw_scale: { capacity: 3 } };
+  const sectioned = uniques.filter((b) => b.section !== null);
+  ok(sectioned.length === 2 && sectioned.every((b) => b.section === 1 && lordSection(b.minDepth) === b.section && !!WANT[b.unique!]), "区切りの決まった名品は、第1区切りの2点");
+  for (const b of sectioned) {
+    const it = forgeItem(b.name, null, 0)!;
+    for (const k of ["dmg", "reduce", "capacity"] as const) {
+      const top = Math.max(0, ...bases.filter((x) => !x.unique && !x.granted && x.slot === b.slot && x.minDepth <= b.minDepth).map((x) => forgeItem(x.name, null, 0)![k] ?? 0));
+      ok((it[k] ?? 0) <= top, `G13 名品の数字が、出る深さの普通の基の最大以下: ${b.name}`, `${k} ${it[k] ?? 0} > ${top}`);
+      ok((it[k] ?? 0) === (WANT[b.unique!][k] ?? 0), `G13 名品の数字が、設計書の表と一致: ${b.name}`, `${k} ${it[k] ?? 0}`);
+    }
+  }
+}
+
+console.log("== 段階2c：名品の挙動（G10・G11） ==");
+{
+  ok(uniqueEffectRows().join() === "mw_pick|weapon|melee_hit|wallMul=1.3,mw_scale|bag|荷物|freeHidden=1", "G10 名品の挙動の表が、期待値と一致する", uniqueEffectRows().join());
+  ok(effectUniqueIds().every((id) => uniques.some((b) => b.unique === id)), "G10 挙動の表の id が、名品の表にある");
+  const pick = forgeItem("崩し鶴嘴", null, 0)!, mods = gearMods(wearing(pick), "dive");
+  ok(mods.weapon === "mw_pick", "G10 崩し鶴嘴は、装備していれば効く");
+  for (const t of GEAR_TRIGGERS) ok(same(affixEffect(mods, t), t === "melee_hit" ? { wallMul: 1.3 } : {}), `G12 崩し鶴嘴は「近接が当たった」だけで効く: ${t}`);
+  const hit = (byWall: boolean, m = mods) => meleeAffix(m, { targetHp: 30, targetMaxHp: 40, selfHp: 30, selfMaxHp: 40, byWall, boss: undefined });
+  ok(hit(true).mul === 1.3 && same(hit(false), { mul: 1, flankMul: null, crit: false, weakTurns: 0 }), "G10 崩し鶴嘴：壁ぎわの敵にだけ ×1.3");
+  for (const scene of ["raid", "town"] as const) ok(hit(true, gearMods(wearing(pick), scene)).mul === 1, `G11 崩し鶴嘴は ${scene} では効かない`);
+  ok(hit(true, gearMods(wearing({ ...pick, unidentified: true }), "dive")).mul === 1 && hit(true, gearMods({ weapon: null, armor: pick }, "dive")).mul === 1, "G11 未鑑定・枠違いの崩し鶴嘴は効かない");
+  ok(itemPower(pick).includes(uniqueDesc("mw_pick")) && itemPower(forgeItem("行商の天秤", null, 0)!).includes(uniqueDesc("mw_scale")), "名品の挙動の一行が、鑑定済みの品の説明に出る", itemPower(pick));
+  ok(uniqueDesc("mw_nope") === "" && uniqueDesc(undefined) === "" && gearMods(wearing({ ...pick, unique: "mw_nope" }), "dive").weapon === null, "G8 知らない名品の id は、説明が空で、効かない");
+  for (const b of uniques.filter((x) => x.exclusive)) { const it = forgeItem(b.name, null, 0)!; ok(gearMods(wearing(it), "dive").weapon === null && gearMods(wearing(it), "dive").armor === null, `秘宝は、銘の側の挙動を持たない（基の働きは今までどおり）: ${b.name}`); }
+  // 壁ぎわの判定：上下左右だけ。斜めは見ない。盤の外は壁
+  const board = (walls: [number, number][]) => { const f = { w: 5, h: 5, tiles: new Array(25).fill(1) } as unknown as Floor; for (const [x, y] of walls) f.tiles[y * 5 + x] = 0; return f; };
+  ok(!besideWall(board([]), 2, 2), "besideWall 四方が床なら偽");
+  for (const [x, y] of [[1, 2], [3, 2], [2, 1], [2, 3]] as [number, number][]) ok(besideWall(board([[x, y]]), 2, 2), "besideWall 上下左右のどれか1つが壁なら真", `${x},${y}`);
+  ok(!besideWall(board([[1, 1], [3, 3], [1, 3], [3, 1]]), 2, 2), "besideWall 斜めの壁だけなら偽");
+  ok(besideWall(board([]), 0, 2) && besideWall(board([]), 2, 4), "besideWall 盤の外は壁とみなす");
+}
+
+console.log("== 段階2c：行商の天秤（荷物の枠） ==");
+{
+  const hid = () => forgeUnidentifiedUnique("mw_pick")!, plain = () => forgeItem("短刀", null, 0)!;
+  const man = (bag: Item | null, gear: Item[], stacks = 0): Character => ({ level: 1, equipment: { weapon: null, armor: null, relic: null, bag }, gearBag: gear, inventory: Array.from({ length: stacks }, (_, i) => ({ key: `k${i}`, qty: 1 })) }) as unknown as Character;
+  const scale = forgeItem("行商の天秤", null, 0)!, sack = forgeItem("革袋", null, 0)!;
+  ok(freeHiddenSlots(man(scale, []).equipment) === 1 && freeHiddenSlots(man(sack, []).equipment) === 0 && freeHiddenSlots(man(null, []).equipment) === 0 && freeHiddenSlots(man({ ...scale, unidentified: true }, []).equipment) === 0, "天秤を着けている間だけ、未鑑定の品1つぶん");
+  ok(packCapacity(man(scale, [])) === 13 && packCapacity(man(sack, [])) === 13, "持てる量は革袋と同じ（+3）");
+  ok(packUsed(man(scale, [hid(), hid(), plain()], 2)) === 4 && packUsed(man(sack, [hid(), hid(), plain()], 2)) === 5 && packUsed(man(scale, [plain(), plain()])) === 2, "天秤：未鑑定の品を1つだけ数えない（鑑定済みの品は数える）");
+  const full = man(scale, Array.from({ length: 13 }, plain));
+  ok(packUsed(full) === 13 && !packFits(full, plain()) && packFits(full, hid()), "天秤：満杯でも、未鑑定の品を1つだけ足せる");
+  full.gearBag!.push(hid());
+  ok(packUsed(full) === 13 && !packFits(full, hid()) && consumableSlots(full) === 0, "天秤：2つめは足せない・消耗品の枠も空かない");
+  const free = full.gearBag![13];
+  ok(!packFitsAfterDrop(full, free, plain()) && !packFitsAfterDrop(full, free, "consumable") && packFitsAfterDrop(full, free, hid()) && packFitsAfterDrop(full, full.gearBag![0], plain()) && packFitsAfterDrop(full, full.gearBag![0], "consumable"),
+    "天秤：枠を使っていない品を手放しても枠は空かない。枠を使っている品なら空く");
+  const over = man(null, Array.from({ length: 13 }, plain)); // 鞄を外して、容量10に13個
+  ok(!packFits(over, plain()) && packFitsAfterDrop(over, over.gearBag![0], plain()), "容量を超えていても、1つ手放せば1つ入れられる（今までどおり）");
+  const room = packCapacity(man(null, []));
+  for (let st = 0; st <= room; st++) for (let g = 0; g + st <= room + 1; g++) { const c = man(null, Array.from({ length: g }, plain), st); ok(packUsed(c) === st + g && packFits(c, hid()) === st + g < room && consumableSlots(c) === room - g, "天秤が無ければ、枠の数え方は今までどおり"); }
+}
+
+console.log("== G14 主の名品は世界ごとに1回（印と荷物が同じ呼び出しで変わる） ==");
+{
+  ok(lordUniqueId(1) === "mw_pick" && [0, 2, 3, 5].every((s) => lordUniqueId(s) === null) && isLordUnique("mw_pick") && !isLordUnique("mw_scale") && !isLordUnique(undefined), "主の名品は、第1区切りの崩し鶴嘴だけ");
+  ok(lordSection(10) === 1 && lordSection(20) === 2 && lordSection(9) === 0 && lordSection(5) === 0 && lordSection(10, { abyss: true }) === 0 && lordSection(50, { abyss: true }) === 0, "区切りは主の階だけ（関所・通常の階・奉献の潜行は 0）");
+  const w = newWorld(7);
+  ok(Array.isArray(w.lordGifts) && w.lordGifts.length === 0 && lordGift(w, 1) === null, "G14 人物がいなければ出さない");
+  const ch = createCharacter(w, "ミラ", "wanderer", { relation: "none" });
+  w.diveCount = 4;
+  const before = JSON.stringify(w), a = lordGift(w, 1, "ガレス")!, b = lordGift(w, 1)!;
+  ok(JSON.stringify(w) === before, "G14 lordGift は世界を変えない");
+  ok(!!a && a.unique === "mw_pick" && !!a.unidentified && !a.affix && a.name === "ただならぬ気配の武器" && JSON.stringify(a.history) === JSON.stringify([{ kind: "born", gen: 1, dive: 4, section: 1, bearer: "ミラ", host: "ガレス" }]), "G14 未鑑定で、来歴に born の1行を持つ", JSON.stringify(a));
+  ok(!!b && b.history?.length === 1 && !("host" in b.history[0]) && lordGift(w, 2) === null && lordGift(w, 0) === null, "主に縁が無ければ host を持たない。ほかの区切りでは出ない");
+  ok(lordGift.length === 3, "G14 lordGift は、世界・区切り・宿っていた者の名のほかを受け取らない（潜行の記録を見ない）");
+  ok(stowGear(w, a) && ch.gearBag!.filter((x) => x === a).length === 1 && w.lordGifts!.join() === "mw_pick", "G14 荷物へ入れるのと同じ呼び出しで、印が付く");
+  ok(!lordGiftOpen(w, "mw_pick") && lordGift(w, 1) === null, "G14 印があれば、もう出さない");
+  stowGear(w, a);
+  ok(ch.gearBag!.filter((x) => x === a).length === 1 && w.lordGifts!.length === 1, "stowGear を同じ品で2回呼んでも、品も印も増えない");
+  stowGear(w, forgeItem("短刀", null, 0)!); stowGear(w, forgeItem("行商の天秤", null, 0)!); stowGear(w, forgeUnidentifiedUnique("mw_thunder")!);
+  ok(w.lordGifts!.join() === "mw_pick" && ch.gearBag!.length === 4, "主の名品のほかは、荷物に入れても印が付かない");
+  ch.gearBag = [];
+  ok(lordGift(w, 1) === null, "G14 受け取った品を失っても、もう出さない（§10 の案 O）");
+  fossilizeCurrent(w, "anonymous", { choice: "accept" }); createCharacter(w, "次代", "wanderer", { relation: "none" });
+  ok(lordGift(w, 1) === null && w.lordGifts!.join() === "mw_pick", "G14 死んで代が替わっても、印は残る");
+  retireCurrent(w); createCharacter(w, "三代", "wanderer", { relation: "none" });
+  ok(lordGift(w, 1) === null, "G14 退隠しても、印は残る"); // 保存の往復は tools/save-format-check.ts と tools/stress-multigens.ts
+  ok(!stowGear(newWorld(8), forgeItem("短刀", null, 0)!), "人物がいなければ、荷物へ入れない");
+}
+
+console.log("== G14 納品・密売の依頼は、名品を数えない・選ばない ==");
+{
+  const quest = (kind: "fetch" | "contraband", targetKind: string, need: number) => ({ id: "q", kind, targetKind, need, title: "", desc: "", rewardGold: 1, status: "active", issuedGeneration: 1 }) as Quest;
+  const rng = makeRng(0x2c100000);
+  const hiddenOf = (slot: "weapon" | "armor"): Item => { for (;;) { const it = rollItem(10, rng, { affixed: true }); if (it.slot === slot) return it; } };
+  const relic = () => forgeItem("静心の護符", null, 0)!;
+  // [依頼, 名品, 合う品を作る関数]。名品は、未鑑定の崩し鶴嘴と、枠に載った秘宝（未鑑定・鑑定済み）の両方
+  const cases: [string, "fetch" | "contraband", string, () => Item, () => Item][] = [
+    ["武器の納品×崩し鶴嘴", "fetch", "weapon", () => forgeUnidentifiedUnique("mw_pick")!, () => forgeItem("長剣", null, 1)!],
+    ["武器の納品×鑑定済みの崩し鶴嘴", "fetch", "weapon", () => forgeItem("崩し鶴嘴", null, 0)!, () => hiddenOf("weapon")],
+    ["武器の納品×秘宝", "fetch", "weapon", () => forgeUnidentifiedUnique("mw_thunder", 2)!, () => forgeItem("短刀", null, 1)!],
+    ["防具の納品×秘宝", "fetch", "armor", () => forgeUnidentifiedUnique("mw_void", 1)!, () => forgeItem("革鎧", null, 1)!],
+    ["防具の納品×鑑定済みの秘宝", "fetch", "armor", () => forgeItem("贖罪の白鎧", null, 1)!, () => hiddenOf("armor")],
+    ["遺物の納品×秘宝", "fetch", "relic", () => forgeUnidentifiedUnique("mw_blink")!, relic],
+    ["遺物の納品×鑑定済みの秘宝", "fetch", "relic", () => forgeItem("探査の水晶", null, 0)!, relic],
+    ["密売×崩し鶴嘴", "contraband", "unidentified", () => forgeUnidentifiedUnique("mw_pick")!, () => hiddenOf("weapon")],
+    ["密売×秘宝", "contraband", "unidentified", () => forgeUnidentifiedUnique("mw_crown")!, () => hiddenOf("armor")],
+  ];
+  for (const [nm, kind, target, uniq, fit] of cases) {
+    const u = uniq(), a = fit(), b = fit(), c = fit();
+    const other = kind === "fetch" ? forgeItem(target === "relic" ? "短刀" : "静心の護符", null, 0)! : forgeItem("短刀", null, 0)!; // 条件に合わない品
+    const is = (q: Quest, bag: Item[], have: number, barred: number, label: string) => { const h = questHave(q, bag); ok(h.have === have && h.barred === barred, `G14 ${nm} ${label}`, JSON.stringify(h)); };
+    ok(!questItemMatch(quest(kind, target, 1), u) && questItemMatch(quest(kind, target, 1), a) && !questItemMatch(quest(kind, target, 1), other), `G14 ${nm} 名品は合わない・合う品は合う・枠の違う品は合わない`);
+    is(quest(kind, target, 1), [u, other], 0, 1, "① 名品だけ・必要数1 → 0 と 1");
+    ok(questPick(quest(kind, target, 1), [u, other]) === null, `G14 ${nm} ① 選べる品は無い`);
+    is(quest(kind, target, 2), [u, a, other], 1, 1, "② 名品1・合う品1・必要数2 → 1 と 1");
+    ok(questPick(quest(kind, target, 2), [u, a, other]) === null, `G14 ${nm} ② 足りないので、選べる品は無い`);
+    const bag = [c, u, a, other, b], keep = [...bag], got = questPick(quest(kind, target, 2), bag);
+    is(quest(kind, target, 2), bag, 3, 1, "③ 名品1・合う品3・必要数2 → 3 と 1");
+    ok(got?.length === 2 && !got.includes(u) && !got.includes(other) && bag.length === keep.length && bag.every((x, i) => x === keep[i]), `G14 ${nm} ③ 名品を選ばない・荷物を変えない`);
+    const rest = [a, b, c].filter((x) => !got!.includes(x));
+    ok(visibleValue(got![0]) <= visibleValue(got![1]) && rest.every((x) => visibleValue(x) >= visibleValue(got![1])), `G14 ${nm} ③ 見えている値打ちの安い順`);
+  }
+  ok(questHave(quest("fetch", "weapon", 1), undefined).have === 0 && questPick(quest("fetch", "weapon", 1), undefined) === null, "荷物が無くても例外を出さない");
 }
 
 console.log("== 遺物の効果（派生値への反映） ==");

@@ -33,6 +33,7 @@ export interface AffixAmounts {
   lordMul?: number;        // 鎮めの：主と関所の個体への近接の倍率
   freshCrit?: boolean;     // 初太刀の：無傷の敵への近接が会心になる
   weakTurns?: number;      // 呪詛の：当てた敵の攻撃を弱める手数
+  wallMul?: number;        // 名品「崩し鶴嘴」：上下左右のどれかが壁の敵への近接の倍率
   // ── 近接が会心だった ──
   pushCells?: number;      // 押しの：会心の押し出しのマス数
   staggerTurns?: number;   // 崩しの：会心が当たった敵が動けない手数
@@ -65,7 +66,7 @@ export type AffixAmountName = keyof AffixAmounts;
 /** 量の名前の一覧。画面側に同じ名前の定数が無いこと・量を読む箇所が決まった所だけであることを、tools/drop-budget.ts がこの一覧で照合する（G10）。
  *  名前は、画面側の状態の名前（counterTurns・nimbleStep・lungeCritTurns）とも、この下の関数の名前とも重ねない。 */
 export const AFFIX_AMOUNT_NAMES = [
-  "huntMul", "huntBelow", "gritMul", "gritBelow", "flankMul", "lordMul", "freshCrit", "weakTurns",
+  "huntMul", "huntBelow", "gritMul", "gritBelow", "flankMul", "lordMul", "freshCrit", "weakTurns", "wallMul",
   "pushCells", "staggerTurns", "splashFrac",
   "chaseStep", "killHealFrac", "killCleanse",
   "riposteMul", "parryDiv",
@@ -111,6 +112,31 @@ const AFFIX_EFFECTS: ReadonlyMap<string, AffixRow> = new Map<string, AffixRow>([
   ["devour",   { slot: "armor",  desc: "殴ってきた敵から体力を奪う",            on: { melee_hurt: { leechFrac: 0.3 } } }],
 ]);
 
+interface UniqueRow {
+  slot: ItemSlot; desc: string;
+  on?: Partial<Record<GearTrigger, AffixAmounts>>; // 銘と同じ決まり（潜行中に装備している間だけ・書いていない発動源では効かない）
+  freeHidden?: number;                             // 鞄：枠を使わずに持てる、未鑑定の品の数（場面によらない＝荷物は街でも同じ）
+}
+/** 名品ごとの挙動（§9.4）。キーは items.ts の表の名品の id。ここに無い名品（秘宝18点）は、基の発動効果・遺物の効果だけを持つ。 */
+const UNIQUE_EFFECTS: ReadonlyMap<string, UniqueRow> = new Map<string, UniqueRow>([
+  ["mw_pick",  { slot: "weapon", desc: "壁ぎわの敵に強い", on: { melee_hit: { wallMul: 1.3 } } }],
+  ["mw_scale", { slot: "bag",    desc: "未鑑定の品を1つ、枠を使わずに持てる", freeHidden: 1 }],
+]);
+/** 銘のキーか名品の id から、挙動の行を引く（名前の空間は分かれている＝名品の id は mw_ で始まる）。 */
+const effectRow = (key: string): { slot: ItemSlot; on?: Partial<Record<GearTrigger, AffixAmounts>> } | undefined => AFFIX_EFFECTS.get(key) ?? UNIQUE_EFFECTS.get(key);
+
+/** 挙動を持つ名品の id の一覧（検査用）。 */
+export const effectUniqueIds = (): string[] => [...UNIQUE_EFFECTS.keys()];
+/** 品の説明に出す、名品の挙動の一行。挙動の無い名品・知らない id なら空（G8）。 */
+export const uniqueDesc = (id: string | null | undefined): string => (id ? UNIQUE_EFFECTS.get(id)?.desc ?? "" : "");
+/** 枠を使わずに持てる、未鑑定の品の数（行商の天秤）。装備している鞄だけを見る。 */
+export function freeHiddenSlots(equipment: { bag?: Item | null } | null | undefined): number {
+  const it = equipment?.bag;
+  if (!it || it.unidentified || it.slot !== "bag" || !it.unique) return 0;
+  const row = UNIQUE_EFFECTS.get(it.unique);
+  return row?.slot === "bag" ? row.freeHidden ?? 0 : 0;
+}
+
 /** 挙動を持つ銘のキーの一覧（items.ts の銘の表と1対1。src/item-check.ts が照合する）。 */
 export const effectAffixKeys = (): string[] => [...AFFIX_EFFECTS.keys()];
 /** 品の説明に出す、銘の挙動の一行。知らないキーなら空（例外を出さない。G8）。 */
@@ -127,17 +153,28 @@ export function affixEffectRows(): string[] {
   return out;
 }
 
-/** 効いている銘（装備している武器と防具の、銘のキー）。銘が効かない場面では、両方とも null。 */
+/** 検査用：名品の挙動の表の写し（affixEffectRows と同じ形。鞄の量は「荷物:」で並べる）。 */
+export function uniqueEffectRows(): string[] {
+  const out: string[] = [];
+  for (const [id, row] of UNIQUE_EFFECTS) {
+    for (const t of GEAR_TRIGGERS) for (const [name, v] of Object.entries(row.on?.[t] ?? {})) out.push(`${id}|${row.slot}|${t}|${name}=${v}`);
+    if (row.freeHidden) out.push(`${id}|${row.slot}|荷物|freeHidden=${row.freeHidden}`);
+  }
+  return out;
+}
+
+/** 効いている銘と名品（装備している武器と防具の、銘のキーか名品の id。名品に銘は付かないので、枠ごとに1つ）。銘が効かない場面では、両方とも null。 */
 export interface GearMods { readonly weapon: string | null; readonly armor: string | null }
 const NO_MODS: GearMods = Object.freeze({ weapon: null, armor: null });
 
-/** 装備している品の銘を1つの記録にして返す。読むのは装備の枠だけ（荷物・保管庫は読まない）。
+/** 装備している品の銘と名品を1つの記録にして返す。読むのは装備の枠だけ（荷物・保管庫は読まない）。
  *  場面が潜行でなければ、何も効かない記録を返す（G11）。知らない銘・枠の合わない銘・未鑑定の品は効かない（G8）。 */
 export function gearMods(equipment: { weapon?: Item | null; armor?: Item | null } | null | undefined, scene: GearScene): GearMods {
   if (scene !== "dive" || !equipment) return NO_MODS;
   const key = (it: Item | null | undefined, slot: "weapon" | "armor"): string | null => {
-    if (!it || it.unidentified || it.slot !== slot || !it.affix) return null;
-    return AFFIX_EFFECTS.get(it.affix)?.slot === slot ? it.affix : null;
+    if (!it || it.unidentified || it.slot !== slot) return null;
+    if (it.unique) return UNIQUE_EFFECTS.get(it.unique)?.slot === slot ? it.unique : null;
+    return it.affix && AFFIX_EFFECTS.get(it.affix)?.slot === slot ? it.affix : null;
   };
   const weapon = key(equipment.weapon, "weapon"), armor = key(equipment.armor, "armor");
   return weapon || armor ? { weapon, armor } : NO_MODS;
@@ -146,8 +183,8 @@ export function gearMods(equipment: { weapon?: Item | null; armor?: Item | null 
 const NONE: AffixAmounts = Object.freeze({});
 /** 発動源の名前を受けて、効き目の量を返す。表に無い組には「なし」（空の記録）を返す（G10・G12）。 */
 export function affixEffect(mods: GearMods, trigger: GearTrigger): AffixAmounts {
-  const w = mods.weapon ? AFFIX_EFFECTS.get(mods.weapon)?.on[trigger] : undefined;
-  const a = mods.armor ? AFFIX_EFFECTS.get(mods.armor)?.on[trigger] : undefined;
+  const w = mods.weapon ? effectRow(mods.weapon)?.on?.[trigger] : undefined;
+  const a = mods.armor ? effectRow(mods.armor)?.on?.[trigger] : undefined;
   return w && a ? { ...w, ...a } : w ?? a ?? NONE;
 }
 
@@ -175,10 +212,10 @@ export function parryDivisor(mods: GearMods, attack: ParriedAttack): number {
 }
 
 // ---------- 近接が当たった ----------
-/** 近接の状況（当てる直前）。主か関所かは、敵の boss の値をそのまま渡す（どれが対象かは、ここで決める）。 */
-export interface MeleeCtx { targetHp: number; targetMaxHp: number; selfHp: number; selfMaxHp: number; boss: "elite" | "area" | "gate" | null | undefined }
+/** 近接の状況（当てる直前）。byWall＝当てる敵の上下左右のどれかが壁（dungeon.ts の besideWall）。主か関所かは、敵の boss の値をそのまま渡す（どれが対象かは、ここで決める）。 */
+export interface MeleeCtx { targetHp: number; targetMaxHp: number; selfHp: number; selfMaxHp: number; byWall: boolean; boss: "elite" | "area" | "gate" | null | undefined }
 export interface MeleeAffix {
-  mul: number;             // 近接の倍率（狩りの・粘りの・鎮めの。効かなければ 1）
+  mul: number;             // 近接の倍率（狩りの・粘りの・鎮めの・崩し鶴嘴。効かなければ 1）
   flankMul: number | null; // 挟撃の倍率の差し替え（挟みの。無ければ null＝素の倍率）
   crit: boolean;           // 会心になるか（初太刀の）
   weakTurns: number;       // 当てた敵の攻撃を弱める手数（呪詛の。無ければ 0）
@@ -192,6 +229,7 @@ export function meleeAffix(mods: GearMods, ctx: MeleeCtx): MeleeAffix {
   if (fx.huntMul && ctx.targetHp <= ctx.targetMaxHp * (fx.huntBelow ?? 0)) mul *= fx.huntMul;
   if (fx.gritMul && ctx.selfHp <= ctx.selfMaxHp * (fx.gritBelow ?? 0)) mul *= fx.gritMul;
   if (fx.lordMul && (ctx.boss === "area" || ctx.boss === "gate")) mul *= fx.lordMul;
+  if (fx.wallMul && ctx.byWall) mul *= fx.wallMul;
   return {
     mul,
     flankMul: fx.flankMul ?? null,
@@ -232,7 +270,7 @@ export function onGearChanged(temp: GearTemp, mods: GearMods, replaced: ItemSlot
   const kept = (trigger: GearTrigger, name: keyof AffixAmounts): boolean =>
     (["weapon", "armor"] as const).some((slot) => {
       const key = mods[slot];
-      return slot !== replaced && !!key && !!AFFIX_EFFECTS.get(key)?.on[trigger]?.[name];
+      return slot !== replaced && !!key && !!effectRow(key)?.on?.[trigger]?.[name];
     });
   return {
     counterTurns: kept("dodge", "dodgeWindow") ? temp.counterTurns : Math.min(temp.counterTurns, COUNTER_WINDOW),

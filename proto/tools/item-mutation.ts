@@ -1,21 +1,22 @@
 // 品の検査そのものの検査（手動・CI 外）。docs/stage-2-items-design.md §11 の G1〜G12 の「壊して確かめること」を写しの中で起こし、
 // 対応する検査（src/item-check.ts・tools/drop-budget.ts・tools/stress-save.ts・src/golden.ts・tools/determinism.ts・tools/e2e-identify.mjs・tools/e2e-affix.mjs）が、
 // 狙った不変条件で落ちることを確かめる。作業ツリーは変えない。
-// 実行: node --experimental-strip-types tools/item-mutation.ts            （engine の分だけ。1分ほど）
+// 実行: node --experimental-strip-types tools/item-mutation.ts            （engine の分だけ。3分ほど）
 //       PW_CHROMIUM="..." node --experimental-strip-types tools/item-mutation.ts --e2e   （実ブラウザの分も。写しの中でビルドする）
-//       PW_CHROMIUM="..." node --experimental-strip-types tools/item-mutation.ts --e2e-only   （実ブラウザの分だけ。10分ほど）
+//       PW_CHROMIUM="..." node --experimental-strip-types tools/item-mutation.ts --e2e-only   （実ブラウザの分だけ。20分ほど）
 //       … --e2e --only=G6-f,P1-d   （項目を id で絞る）
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { cpus, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const I = "src/items.ts", A = "src/armory.ts", L = "src/loot.ts", M = "src/web/main.ts", G = "src/gear-effects.ts", DG = "src/dungeon.ts";
-const ITEM = "src/item-check.ts", DROP = "tools/drop-budget.ts", SAVE = "tools/stress-save.ts", GOLD = "src/golden.ts", DET = "tools/determinism.ts", E2E = "tools/e2e-identify.mjs", E2A = "tools/e2e-affix.mjs";
-const inBrowser = (script: string) => script === E2E || script === E2A;
-type Mut = { id: string; what: string; run: string; expect: RegExp; edits: [string, string, string][] };
+const ITEM = "src/item-check.ts", DROP = "tools/drop-budget.ts", SAVE = "tools/stress-save.ts", GOLD = "src/golden.ts", DET = "tools/determinism.ts", E2E = "tools/e2e-identify.mjs", E2A = "tools/e2e-affix.mjs", E2M = "tools/e2e-masterwork.ts", E2Q = "tools/e2e-quest-items.ts";
+const Q = "src/quests.ts", PR = "src/progression.ts", MULTI = "tools/stress-multigens.ts", FMT = "tools/save-format-check.ts", W = "src/world.ts";
+const inBrowser = (script: string) => [E2E, E2A, E2M, E2Q].includes(script);
+type Mut = { id: string; what: string; run: string; expect: RegExp; args?: string[]; edits: [string, string, string][] };
 const MUTS: Mut[] = [
   // ---------- G1 銘は数字を足さない ----------
   { id: "G1-a", what: "武器の銘の1つに攻撃 +1 を足す", run: ITEM, expect: /❌ G1 銘の有無と種類によらず/, edits: [[I, "const dmg = (t.dmg ?? 0) + enchantDmg(t.slot, enc);", 'const dmg = (t.dmg ?? 0) + enchantDmg(t.slot, enc) + (affix?.key === "push" ? 1 : 0);']] },
@@ -83,7 +84,7 @@ const MUTS: Mut[] = [
   { id: "G11-a", what: "街の防衛戦でも効かせる（engine が場面を見ない）", run: ITEM, expect: /❌ G11 raid では効かない/, edits: [[G, 'if (scene !== "dive" || !equipment) return NO_MODS;', "if (!equipment) return NO_MODS;"]] },
   { id: "G11-b", what: "外しても、延びた好機を切り詰めない", run: ITEM, expect: /❌ G11 全部外すと、好機は2手へ/, edits: [[G, "counterTurns: kept(\"dodge\", \"dodgeWindow\") ? temp.counterTurns : Math.min(temp.counterTurns, COUNTER_WINDOW),", "counterTurns: temp.counterTurns,"]] },
   { id: "G11-c", what: "外しても、ただの1歩と貫いたあとの会心を消さない", run: ITEM, expect: /❌ G11 全部外すと、好機は2手へ/, edits: [[G, "nimbleStep: temp.nimbleStep && kept(\"hurt\", \"nimbleFree\"),", "nimbleStep: temp.nimbleStep,"]] },
-  { id: "G11-d", what: "未鑑定の品・枠の合わない品でも効かせる", run: ITEM, expect: /❌ G11 (未鑑定の品は効かない|枠の合わない品は効かない)/, edits: [[G, "if (!it || it.unidentified || it.slot !== slot || !it.affix) return null;", "if (!it || !it.affix) return null;"]] },
+  { id: "G11-d", what: "未鑑定の品・枠の合わない品でも効かせる", run: ITEM, expect: /❌ G11 (未鑑定の品は効かない|枠の合わない品は効かない)/, edits: [[G, "if (!it || it.unidentified || it.slot !== slot) return null;", "if (!it) return null;"]] },
   { id: "G11-e", what: "荷物の品も読む（画面側が、効いている銘を荷物から作る）", run: DROP, expect: /❌ G10 engine の銘の関数を呼ぶ箇所が表と違う/, edits: [[M, "return gearMods(world.current?.equipment, scene);", "return gearMods({ weapon: world.current?.gearBag?.[0] ?? world.current?.equipment.weapon, armor: world.current?.equipment.armor }, scene);"]] },
   { id: "G11-f", what: "拾い物の窓が、armory の関数を直に呼ぶ（装備を替えたあとの処理が抜ける）", run: DROP, expect: /❌ G11 装備の付け外しを呼ぶ箇所が表と違う/, edits: [[M, "  if (r.pick === 1 && wear(item).ok) {", "  if (r.pick === 1 && equipItem(world, item).ok) {"]] },
   { id: "G11-j", what: "荷物の品の深蝕も数える", run: ITEM, expect: /❌ G11 荷物の品の深蝕は数えない/, edits: [["src/progression.ts", "[ch.equipment?.weapon, ch.equipment?.armor, ch.equipment?.relic].reduce(", "[ch.equipment?.weapon, ch.equipment?.armor, ch.equipment?.relic, ...(ch.gearBag ?? [])].reduce("]] },
@@ -95,11 +96,11 @@ const MUTS: Mut[] = [
   { id: "2b-P2-01a", what: "遠隔の攻撃を見切っても「近接を見切った」に数える（engine の結果）", run: ITEM, expect: /❌ G12 遠隔の攻撃だけを見切った: 近接の見切りに数えない/, edits: [[DG, "if (m.intent.ranged !== true) dodgedMelee = true;", "dodgedMelee = true;"]] },
   { id: "2b-P2-01b", what: "遠隔の攻撃だけを見切った好機も「見切りの」で延ばす（engine の長さ）", run: ITEM, expect: /❌ G12 遠隔の攻撃だけを見切った好機は、どの銘でも2手/, edits: [[G, "return source === \"ranged_dodge\" ? COUNTER_WINDOW : affixEffect(mods, source).dodgeWindow ?? COUNTER_WINDOW;", "return affixEffect(mods, source === \"ranged_dodge\" ? \"dodge\" : source).dodgeWindow ?? COUNTER_WINDOW;"]] },
   { id: "2b-P2-03a", what: "突進を受け流したときも、受け流しの銘を効かせる（engine）", run: ITEM, expect: /❌ G12 突進を受け流したときは、どの銘でも半分・返しなし/, edits: [[G, "return attack === \"plain\" ? affixEffect(mods, \"parry\") : NONE;", "return affixEffect(mods, \"parry\");"]] },
-  { id: "2b-P2-04a", what: "同じ銘の別の品へ替えたとき、前の品が作った一時の状態を残す（engine）", run: ITEM, expect: /❌ G11 見切りの の防具を同じ銘の別の品へ替えると/, edits: [[G, "return slot !== replaced && !!key && !!AFFIX_EFFECTS.get(key)?.on[trigger]?.[name];", "return !!key && !!AFFIX_EFFECTS.get(key)?.on[trigger]?.[name];"]] },
+  { id: "2b-P2-04a", what: "同じ銘の別の品へ替えたとき、前の品が作った一時の状態を残す（engine）", run: ITEM, expect: /❌ G11 見切りの の防具を同じ銘の別の品へ替えると/, edits: [[G, "return slot !== replaced && !!key && !!effectRow(key)?.on?.[trigger]?.[name];", "return !!key && !!effectRow(key)?.on?.[trigger]?.[name];"]] },
   { id: "2b-P2-04d", what: "装備を替えたあと、入れ替わった枠を engine へ伝えない（静的な照合）", run: DROP, expect: /❌ G10 engine の銘の関数を呼ぶ箇所が表と違う/, edits: [[M, "onGearChanged({ counterTurns, nimbleStep, lungeCritTurns }, curMods(), replaced);", "onGearChanged({ counterTurns, nimbleStep, lungeCritTurns }, curMods(), null);"]] },
   // ---------- G8 知らない銘で例外を出さない ----------
-  { id: "G8-d", what: "銘の挙動の表の引き当てに、非 null の決めつけを入れる（品の検査）", run: ITEM, expect: /❌ G8 例外を出さない/, edits: [[G, "return AFFIX_EFFECTS.get(it.affix)?.slot === slot ? it.affix : null;", "return AFFIX_EFFECTS.get(it.affix)!.slot === slot ? it.affix : null;"]] },
-  { id: "G8-e", what: "銘の挙動の表の引き当てに、非 null の決めつけを入れる（セーブの検査）", run: SAVE, expect: /G8 s\d+: .*throw/, edits: [[G, "return AFFIX_EFFECTS.get(it.affix)?.slot === slot ? it.affix : null;", "return AFFIX_EFFECTS.get(it.affix)!.slot === slot ? it.affix : null;"]] },
+  { id: "G8-d", what: "銘の挙動の表の引き当てに、非 null の決めつけを入れる（品の検査）", run: ITEM, expect: /❌ G8 例外を出さない/, edits: [[G, "return it.affix && AFFIX_EFFECTS.get(it.affix)?.slot === slot ? it.affix : null;", "return it.affix && AFFIX_EFFECTS.get(it.affix)!.slot === slot ? it.affix : null;"]] },
+  { id: "G8-e", what: "銘の挙動の表の引き当てに、非 null の決めつけを入れる（セーブの検査）", run: SAVE, expect: /G8 s\d+: .*throw/, edits: [[G, "return it.affix && AFFIX_EFFECTS.get(it.affix)?.slot === slot ? it.affix : null;", "return it.affix && AFFIX_EFFECTS.get(it.affix)!.slot === slot ? it.affix : null;"]] },
   // ---------- 2b：実ブラウザ（--e2e のときだけ） ----------
   { id: "G12-c", what: "1つの銘の呼び出しを外す（剣の近接の「近接が当たった」）", run: E2A, expect: /❌ 呪詛の：当てた敵が弱る/, edits: [[M, "    meleeHitAffix(mon);                     // 銘（近接が当たった）\n", ""]] },
   { id: "G12-d", what: "受け流しの箇所に、見切りの発動源を渡す（画面）", run: E2A, expect: /❌ 見切りの［隣］受け流しで作った好機は2手/, edits: [[M, '\n        counterTurns = Math.max(counterTurns, counterWindow(curMods(), "parry"));', '\n        counterTurns = Math.max(counterTurns, counterWindow(curMods(), "dodge"));']] },
@@ -132,10 +133,33 @@ const MUTS: Mut[] = [
   { id: "2b-P2-06d", what: "降下の深蝕に、心の係数を掛けない（画面）", run: E2A, expect: /❌ 蝕の深蝕：心の係数が掛かる/, edits: [[M, "const oddity = equipExposure(ch) * ODDITY_DESCENT_MULT * heartFactor(ch);", "const oddity = equipExposure(ch) * ODDITY_DESCENT_MULT;"]] },
   { id: "2b-P2-06e", what: "正の数字だけを合計する（負を打ち消しに使わない）", run: E2A, expect: /❌ 蝕の深蝕：正と負は合計してから課す/, edits: [["src/progression.ts", "[ch.equipment?.weapon, ch.equipment?.armor, ch.equipment?.relic].reduce((s, it) => s + (it?.exposurePerTurn ?? 0), 0);", "[ch.equipment?.weapon, ch.equipment?.armor, ch.equipment?.relic].reduce((s, it) => s + Math.max(0, it?.exposurePerTurn ?? 0), 0);"]] },
   { id: "G12-h", what: "追いの一歩を待たずに、敵を動かす", run: E2A, expect: /❌ 追いの：倒すと、敵が動く前に入力を待つ/, edits: [[M, "if (chaseEarned) { chaseEarned = false; if (!hasted && hp > 0) await chaseStepPrompt(); }", "if (chaseEarned) { chaseEarned = false; }"]] },
+  // ---------- 段階2c：名品 ----------
+  { id: "G2c-a", what: "崩し鶴嘴の攻撃を +3 にする", run: ITEM, expect: /❌ G13 名品の数字が、設計書の表と一致: 崩し鶴嘴/, edits: [[I, 'name: "崩し鶴嘴",   minDepth: 10, dmg: 2,', 'name: "崩し鶴嘴",   minDepth: 10, dmg: 3,']] },
+  { id: "G2c-b", what: "崩し鶴嘴の攻撃を +4 にする（その深さの普通の基を超える）", run: ITEM, expect: /❌ G13 名品の数字が、出る深さの普通の基の最大以下: 崩し鶴嘴/, edits: [[I, 'name: "崩し鶴嘴",   minDepth: 10, dmg: 2,', 'name: "崩し鶴嘴",   minDepth: 10, dmg: 4,']] },
+  { id: "G2c-c", what: "壁ぎわの倍率を 1.4 にする", run: ITEM, expect: /❌ G10 名品の挙動の表が、期待値と一致する/, edits: [[G, "wallMul: 1.3 } } }", "wallMul: 1.4 } } }"]] },
+  { id: "G14-a", what: "受け取りの印を、出す関数（lordGift）で付ける", run: ITEM, expect: /❌ G14 lordGift は世界を変えない/, edits: [[A, "  const it = forgeUnidentifiedUnique(id);", "  (world.lordGifts ??= []).push(id);\n  const it = forgeUnidentifiedUnique(id);"]] },
+  { id: "G14-b", what: "荷物へ入れても、受け取りの印を付けない", run: ITEM, expect: /❌ G14 荷物へ入れるのと同じ呼び出しで、印が付く/, edits: [[A, "if (!got.includes(item.unique!)) got.push(item.unique!);", ""]] },
+  { id: "G14-c", what: "依頼が、名品も合う品として数える", run: ITEM, expect: /❌ G14 .*① 名品だけ/, edits: [[Q, "return !it.unique && questShape(q, it);", "return questShape(q, it);"]] },
+  { id: "G14-d", what: "必要数に足りなくても、あるだけ選ぶ", run: ITEM, expect: /❌ G14 .*② 足りないので/, edits: [[Q, "return fit.length >= need ? fit.slice(0, need) : null;", "return fit.slice(0, need);"]] },
+  { id: "G14-e", what: "名品を数えなかったことを報告しない（barred が 0）", run: ITEM, expect: /❌ G14 .*① 名品だけ/, edits: [[Q, "barred: items.filter((it) => it.unique && questShape(q, it)).length", "barred: 0"]] },
+  { id: "G14-f", what: "奉献の潜行の主にも、区切りを付ける", run: ITEM, expect: /❌ 区切りは主の階だけ/, edits: [[DG, "  return areaBossAt(depth, opts) ? depth / SEGMENT_LEN : 0;", "  return areaBossAt(depth) ? depth / SEGMENT_LEN : 0;"]] },
+  { id: "G14-g", what: "荷物の配列へ、画面から直に品を足す", run: DROP, expect: /❌ G14 荷物の配列へ足す箇所が表と違う/, edits: [[M, '  stowGear(world, item);\n  sfx("pickup");', '  ch.gearBag.push(item);\n  sfx("pickup");']] },
+  { id: "G14-h", what: "依頼の進捗が、荷物を自分で数える", run: DROP, expect: /❌ G14 依頼の条件の一行（questConditionLine）が/, edits: [[M, "      const p = questProgress(q);\n      return `${p.count}${label", "      const p = { count: `〔${(world.current?.gearBag ?? []).length}〕`, note: \"\" };\n      return `${p.count}${label"]] },
+  { id: "G14-i", what: "印のある世界でも、主の名品を出す", run: MULTI, expect: /④ 印の有無と、提示の有無が合わない/, edits: [[A, "if (!id || !ch || !lordGiftOpen(world, id)) return null;", "if (!id || !ch) return null;"]] },
+  { id: "G21-l", what: "代替わりで、受け取りの印を消す", run: MULTI, expect: /④ 受け取りの印が消えた/, edits: [[W, "  world.generation += 1;\n  world.current = null;\n  // 依頼（回収業", "  world.generation += 1; world.lordGifts = [];\n  world.current = null;\n  // 依頼（回収業"]] },
+  { id: "G14-j", what: "行商の天秤が、鑑定済みの品も数えない", run: ITEM, expect: /❌ 天秤：未鑑定の品を1つだけ数えない/, edits: [[PR, "gear.filter((it) => it.unidentified).length;", "gear.length;"]] },
+  // 実ブラウザ
+  { id: "G14-k", what: "受け取りの印を、窓を出す前に付ける", run: E2M, args: ["--only=見送り"], expect: /❌ 見送り: 印も品も無いまま/, edits: [[M, "  if (gift) { pendingDrops.push(gift);", "  if (gift) { (world.lordGifts ??= []).push(gift.unique!); pendingDrops.push(gift);"]] },
+  { id: "G14-l", what: "荷物へ入れても印を付けない（越え直すと増える）", run: E2M, args: ["--only=見送り"], expect: /❌ 受け取ったあとは、次の潜行で越えても出ない/, edits: [[A, "if (!got.includes(item.unique!)) got.push(item.unique!);", ""]] },
+  { id: "G14-m", what: "もう受け取ったかを、世界の印でなく盤面だけで決める", run: E2M, args: ["--only=差し替え"], expect: /❌ 地点4: 主を越え直しても、出ない/, edits: [[A, "=> !(world.lordGifts ?? []).includes(id);", "=> true;"]] },
+  { id: "G14-n", what: "主の名品を、鎮める決着では出さない", run: E2M, args: ["--only=決着"], expect: /❌ 鎮める: 主の名品の窓が1回出て/, edits: [[M, "spawnReturnDoor(boss); bossCrossed(boss); } // 帰還の扉", "spawnReturnDoor(boss); } // 帰還の扉"]] },
+  { id: "G14-o", what: "画面が、近接に壁ぎわを渡さない", run: E2M, args: ["--only=鶴嘴"], expect: /❌ 壁ぎわの敵へは、崩し鶴嘴が ×1.3/, edits: [[M, "byWall: !!floor && besideWall(floor, mon.x, mon.y)", "byWall: false"]] },
+  { id: "G14-p", what: "依頼が、名品も納める", run: E2Q, expect: /❌ .*① 「進行中の事ども」/, edits: [[Q, "return !it.unique && questShape(q, it);", "return questShape(q, it);"]] },
+  { id: "G14-q", what: "名品の断り書きを出さない", run: E2Q, expect: /❌ .*① 「進行中の事ども」/, edits: [[M, 'note: barred ? "（名品は納められない）" : ""', 'note: ""']] },
 ];
 
 const onlyE2E = process.argv.includes("--e2e-only"), withE2E = onlyE2E || process.argv.includes("--e2e");
-function run(m: Pick<Mut, "run" | "edits">): { code: number | null; out: string } {
+async function run(m: Pick<Mut, "run" | "edits" | "args">): Promise<{ code: number | null; out: string }> {
   const dir = mkdtempSync(join(tmpdir(), "item-mut-"));
   try {
     const browser = inBrowser(m.run);
@@ -151,8 +175,13 @@ function run(m: Pick<Mut, "run" | "edits">): { code: number | null; out: string 
       const b = spawnSync(join(dir, "node_modules", ".bin", "esbuild"), ["src/web/main.ts", "--bundle", "--format=esm", "--charset=utf8", "--minify", "--outfile=web/app.js", "--log-level=error"], { cwd: dir, encoding: "utf8" });
       if (b.status !== 0) return { code: b.status, out: "ビルド失敗: " + b.stdout + b.stderr };
     }
-    const r = spawnSync(process.execPath, [...(m.run.endsWith(".ts") ? ["--experimental-strip-types", "--no-warnings"] : []), join(dir, m.run)], { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: browser ? 600_000 : 240_000 });
-    return { code: r.status, out: r.stdout + r.stderr + (r.error ? `\n時間切れ・起動失敗: ${r.error.message}` : "") };
+    return await new Promise((done) => {
+      const r = spawn(process.execPath, [...(m.run.endsWith(".ts") ? ["--experimental-strip-types", "--no-warnings"] : []), join(dir, m.run), ...(m.args ?? [])], { cwd: dir, timeout: browser ? 600_000 : 240_000 });
+      let out = "";
+      r.stdout.setEncoding("utf8").on("data", (s) => { out += s; }); r.stderr.setEncoding("utf8").on("data", (s) => { out += s; });
+      r.on("error", (e) => done({ code: null, out: `${out}\n起動失敗: ${e.message}` }));
+      r.on("close", (code, sig) => done({ code, out: sig ? `${out}\n時間切れ・中断: ${sig}` : out }));
+    });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 if (process.argv.includes("--check-edits")) { // 置換先が、いまの本体に1か所ずつあるかだけを見る（写しを作らない。数秒で終わる）
@@ -168,16 +197,22 @@ const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7).split("
 const muts = MUTS.filter((m) => (inBrowser(m.run) ? withE2E : !onlyE2E) && (!only || only.includes(m.id)));
 let hits = 0, bases = 0;
 const runs = [...new Set(muts.map((m) => m.run))];
-for (const script of runs) {
-  const base = run({ run: script, edits: [] });
+/** 互いに独立な写しなので、並べて走らせる（engine の分は空いているコアの半分まで、実ブラウザの分は2つまで＝手番の待ち時間が狂わないように）。 */
+async function each<T extends { run: string }>(list: T[], f: (x: T) => Promise<void>): Promise<void> {
+  const lanes = (rest: T[], n: number) => Array.from({ length: n }, async () => { for (let x = rest.shift(); x; x = rest.shift()) await f(x); });
+  await Promise.all(lanes(list.filter((x) => !inBrowser(x.run)), Math.max(1, Math.min(6, cpus().length >> 1))));
+  await Promise.all(lanes(list.filter((x) => inBrowser(x.run)), 2));
+}
+await each(runs.map((r) => ({ run: r })), async ({ run: script }) => {
+  const base = await run({ run: script, edits: [] });
   if (base.code === 0) bases++;
   console.log(`${base.code === 0 ? "✅" : "❌"} 無改変の写しは通る: ${script}${base.code === 0 ? "" : "\n" + base.out.trim().split("\n").slice(-6).join("\n")}`);
-}
-for (const m of muts) {
-  const r = run(m), hit = r.code !== 0 && m.expect.test(r.out);
+});
+await each(muts, async (m) => {
+  const r = await run(m), hit = r.code !== 0 && m.expect.test(r.out);
   if (hit) hits++;
   const line = r.out.split("\n").find((l) => m.expect.test(l))?.trim() ?? r.out.trim().split("\n").slice(-3).join(" / ");
   console.log(`${hit ? "✅" : "❌"} ${m.id} ${m.what} → ${m.run}: ${hit ? "落ちた" : `落ちない（終了コード ${r.code}）`}  ${line.slice(0, 150)}`);
-}
+});
 console.log(`\n=== item-mutation: 無改変 ${bases}/${runs.length} 通過・壊した ${hits}/${muts.length} 件で狙いどおり落ちた${withE2E ? "" : "（実ブラウザの分は --e2e）"} ===`);
 process.exit(bases === runs.length && hits === muts.length ? 0 : 1);

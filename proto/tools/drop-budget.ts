@@ -247,6 +247,11 @@ const MODS_ARG: Record<string, number> = { gearMods: 0, affixEffect: 0, counterW
 const AMOUNT_NAMES = new Set<string>(AFFIX_AMOUNT_NAMES), plain = (x: string) => x.replace(/_/g, "").toLowerCase(), AMOUNT_PLAIN = new Set([...AMOUNT_NAMES].map(plain));
 const AFFIX_FNS = new Set(["curMods", "inMelee", "gearChanged", "wear", "doff", "meleeHitAffix", "meleeCritAffix", "meleeKillAffix", "hurtAffix", "naginataJab", "stepTo", "plainFloor", "chaseStepPrompt"]);
 let stepIn = "";
+// 段階2（2c）の G14：荷物へ入れるのは stowGear だけ・受け取りの印を書くのも stowGear だけ・依頼の品を数える選ぶのは quests.ts の3関数だけ（設計書 §3.4）
+//   bagAdds＝荷物の配列（gearBag か、その別名 bag）へ足す呼び出し。bagSets＝gearBag への代入と右辺。giftMarks＝lordGifts の出現。
+//   uniqueCalls＝名品を作る・出す・荷物へ入れる関数を呼ぶ箇所。questCalls＝依頼の3関数の出現。questKinds＝依頼の種類の文字列の出現。slotCompares＝品の枠を依頼の枠と比べる式。condBag＝条件の一行の中の荷物。
+const bagAdds: Record<string, number> = {}, bagSets: Record<string, number> = {}, giftMarks: Record<string, number> = {}, uniqueCalls: Record<string, number> = {};
+const questCalls: Record<string, number> = {}, questKinds: Record<string, number> = {}, slotCompares: Record<string, number> = {}, condBag: Record<string, number> = {}, uniqueSets: Record<string, number> = {};
 for (const path of files(join(ROOT, "src"))) {
   const name = relative(ROOT, path).split("\\").join("/"), sf = ts.createSourceFile(path, readFileSync(path, "utf-8"), ts.ScriptTarget.Latest, true);
   const owner = (n: ts.Node): string => { for (let p = n.parent; p; p = p.parent) if (ts.isFunctionDeclaration(p) && p.name) return p.name.text; return "（関数の外）"; };
@@ -284,6 +289,23 @@ for (const path of files(join(ROOT, "src"))) {
         add(counterSets, n, ` ← ${rhs}`);
       }
       if (ts.isNumericLiteral(n) && AFFIX_FNS.has(owner(n))) add(affixNumbers, n, ` ${n.text}`); // 銘の処理の関数の中の数値
+    }
+    if (name !== "src/item-check.ts") { // 検査そのものは対象外
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && /^(push|unshift|splice)$/.test(n.expression.name.text)) {
+        const to = n.expression.expression.getText(sf), adds = n.expression.name.text !== "splice" || n.arguments.length > 2;
+        if (adds && (/\bgearBag\b/.test(to) || /^\(*bag\b/.test(to))) add(bagAdds, n, ` ${n.expression.name.text}`);
+      }
+      if (ts.isIdentifier(n) && n.text === "gearBag") {
+        const k = nameKind(n, "gearBag");
+        if (k === "書く" && ts.isPropertyAccessExpression(n.parent)) { let p: ts.Node = n.parent; while (p.parent && !ts.isBinaryExpression(p)) p = p.parent; add(bagSets, n, ` ${p.getText(sf).replace(/\s+/g, " ").replace(/^.*?gearBag/, "gearBag")}`); }
+        if (owner(n) === "questConditionLine") add(condBag, n);
+      }
+      { const k = nameKind(n, "lordGifts"); if (k) add(giftMarks, n, ` ${k}`); }
+      { const k = nameKind(n, "unique"); if (k === "書く" || k === "文字列" || k === "その他") add(uniqueSets, n, ` ${k}`); }
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(lordGift|stowGear|forgeUnidentifiedUnique|bossCrossed|lordSection)$/.test(n.expression.text)) add(uniqueCalls, n, ` ${n.expression.text}`);
+      if (ts.isIdentifier(n) && /^quest(ItemMatch|Have|Pick)$/.test(n.text)) add(questCalls, n, ` ${n.text}`);
+      if (ts.isStringLiteral(n) && (n.text === "fetch" || n.text === "contraband")) questKinds[name] = (questKinds[name] ?? 0) + 1;
+      if (ts.isBinaryExpression(n) && /slot$/.test(n.left.getText(sf)) && /targetKind$/.test(n.right.getText(sf))) add(slotCompares, n);
     }
     { const k = nameKind(n, "unidentified"); if (k && k !== "読む") add(unids, n, ` ${k}`); }
     // 装備の入れ物：ドット記法（ch.equipment）と、文字列のキー（ch["equipment"]・ch[`equipment`]）の両方を拾う。
@@ -323,7 +345,7 @@ const ROLLS = {
   "src/web/main.ts oddmentsBuy rollItem": 1,    // 奇物堂の品（3つを1つの式で引く）
   "src/web/main.ts raidKill rollItem": 1,     // 街の防衛戦
   "src/web/main.ts idTestGear rollItem": 1,   // 鑑定 E2E の口（未鑑定の品を、本物の抽選から引く）
-  "src/golden.ts gItems rollItem": 2, "src/item-check.ts （関数の外） rollItem": 8, // 検査
+  "src/golden.ts gItems rollItem": 2, "src/item-check.ts （関数の外） rollItem": 9, "src/item-check.ts （関数の外） rollArtifact": 2, // 検査
 };
 ok(same(rolls, ROLLS), `I16 武具を抽選する箇所が表と違う: ${JSON.stringify(rolls)}`);
 // D1・D9：本体の入れ物は、本物の経路の抽選へそのまま渡す。floors に書くのは resetFloorMemory と enterFloor だけ
@@ -378,11 +400,55 @@ const UNIDS = {
   "src/items.ts conceal 書く": 1,     // 抽選だけが立てる
   "src/items.ts identify 書く": 1,    // 鑑定だけが下ろす
   "src/items.ts visiblePart 書く": 2, // 表示用の写し（見えている部分だけの品）。世界へは入らない
-  "src/item-check.ts （関数の外） 書く": 3, // 検査（知らない銘・知らない基の品 2／未鑑定の品を装備の枠へ置いても銘が効かないこと 1）
+  "src/item-check.ts （関数の外） 書く": 5, // 検査（知らない銘・知らない基の品 2／未鑑定の品を装備の枠へ置いても銘・名品・天秤が効かないこと 3）
+  "src/item-check.ts （関数の外） 文字列": 2, // 検査（密売の依頼の targetKind）
   "src/quests.ts generateOffers 書く": 1,   // 密売の依頼が求める品の条件（品そのものではない）
   "src/golden.ts gLoot 型": 1,             // 検査（量の指紋が読む項目の型）
 };
 ok(same(unids, UNIDS), `G5 未鑑定の旗へ書く箇所が表と違う: ${JSON.stringify(unids)}`);
+
+// ---------- 段階2（2c）G14：荷物・受け取りの印・依頼の品（設計書 §3.4） ----------
+const BAG_ADDS = { "src/armory.ts stowGear push": 1, "src/web/main.ts recordBestiary push": 1 }; // 後ろは敵図鑑の配列（変数の名前が同じだけ）
+ok(same(bagAdds, BAG_ADDS), `G14 荷物の配列へ足す箇所が表と違う（足すのは stowGear だけ）: ${JSON.stringify(bagAdds)}`);
+const BAG_SETS = { // 荷物の差し替え。右辺は、空・品を減らしたもの・試験用の入口の控えだけ（品を足す式は無い）
+  "src/armory.ts stowGear gearBag ??= []": 1, "src/world.ts migrateWorld gearBag = []": 1,
+  "src/web/main.ts questBoard gearBag = (ch.gearBag ?? []).filter((it) => !give.includes(it))": 1, // 納品
+  "src/web/main.ts swapForReward gearBag = (ch.gearBag ?? []).filter((x) => x !== it)": 1,         // 薬と入れ替える
+  "src/web/main.ts homeDeposit gearBag = bag.filter((g) => g !== it)": 1,                          // 保管庫へ
+  "src/web/main.ts dedupeGearBag gearBag = cleaned": 1,
+  "src/web/main.ts gearBagPush gearBag ??= []": 1, "src/web/main.ts gearBagPush gearBag = ch.gearBag.filter((g) => g !== dropped)": 1, // 満杯の入れ替えで置く
+  "src/web/main.ts swapSlot gearBag ??= []": 1,
+  "src/web/main.ts （関数の外） gearBag = []": 2, "src/web/main.ts （関数の外） gearBag = bag": 1, "src/web/main.ts （関数の外） gearBag ??= []": 1, // 試験用の入口
+  'src/web/main.ts （関数の外） gearBag = (["sword", "spear", "naginata"].filter((c) => c !== weapon).map((c) => trialForge(c)).filter(Boolean) as Item[])': 1, // 試験用の入口（試技の控え）
+};
+ok(same(bagSets, BAG_SETS), `G14 荷物を差し替える箇所が表と違う: ${JSON.stringify(bagSets)}`);
+const GIFT_MARKS = {
+  "src/types.ts （関数の外） 型": 1, "src/armory.ts stowGear 書く": 1, "src/armory.ts （関数の外） 読む": 1, // 後ろは lordGiftOpen
+  "src/world.ts newWorld 書く": 1, "src/world.ts migrateWorld 読む": 1, "src/world.ts migrateWorld 書く": 1,  // 空で始める・空で補う
+  "src/web/main.ts （関数の外） 読む": 1, // 試験用の入口 idState
+};
+ok(same(giftMarks, GIFT_MARKS), `G14 受け取りの印 lordGifts の出現が表と違う: ${JSON.stringify(giftMarks)}`);
+const UNIQUE_CALLS = {
+  "src/loot.ts rollArtifact forgeUnidentifiedUnique": 1, "src/armory.ts lordGift forgeUnidentifiedUnique": 1, "src/web/main.ts idTestGear forgeUnidentifiedUnique": 1, // 未鑑定の名品を作る（最後は試験用）
+  "src/web/main.ts bossCrossed lordGift": 1, "src/web/main.ts bossCrossed lordSection": 1, // 主の名品を出すのは、主を越えた処理の1か所
+  "src/web/main.ts rewardKill bossCrossed": 1, "src/web/main.ts handleBossResolve bossCrossed": 2, // 討つ・名を呼ぶ・鎮める
+  "src/web/main.ts gearBagPush stowGear": 2, "src/web/main.ts rollKillLoot stowGear": 1, "src/web/main.ts questBoard stowGear": 1, "src/web/main.ts smithBuyKind stowGear": 1,
+  "src/web/main.ts homeWithdraw stowGear": 1, "src/web/main.ts manageBagGear stowGear": 1, "src/web/main.ts swapSlot stowGear": 2,
+  "src/web/main.ts （関数の外） stowGear": 4, // 試験用の入口（控えとの交換・idStow・idFill・afxStow）
+};
+ok(same(uniqueCalls, UNIQUE_CALLS), `G14 名品を作る・出す・荷物へ入れる箇所が表と違う: ${JSON.stringify(uniqueCalls)}`);
+ok(same(uniqueSets, { "src/items.ts （関数の外） 書く": 20, "src/items.ts fromTemplate 書く": 1, "src/items.ts baseList 書く": 1, "src/items.ts enchantUp 書く": 1, "src/web/main.ts （関数の外） 書く": 1 }), // 表の20点・作る・一覧・打ち直し・試験用の入口が返す記録
+  `G14 名品の id を書く箇所が表と違う: ${JSON.stringify(uniqueSets)}`);
+const QUEST_CALLS = {
+  "src/quests.ts questItemMatch questItemMatch": 1, "src/quests.ts questHave questHave": 1, "src/quests.ts questHave questItemMatch": 1, "src/quests.ts questPick questPick": 1, "src/quests.ts questPick questItemMatch": 1,
+  "src/web/main.ts （関数の外） questHave": 1, "src/web/main.ts （関数の外） questPick": 1, // 取り込み
+  "src/web/main.ts questBoard questHave": 1, "src/web/main.ts questBoard questPick": 1,      // 達成の判定・受け取りの選出
+  "src/web/main.ts questProgress questHave": 1,                                              // 進捗の一行
+};
+ok(same(questCalls, QUEST_CALLS), `G14 依頼の品を数える・選ぶ関数の出現が表と違う: ${JSON.stringify(questCalls)}`);
+ok(same(slotCompares, { "src/quests.ts （関数の外）": 1 }), `G14 品の枠を依頼の枠と比べる式が quests.ts の1か所だけでない: ${JSON.stringify(slotCompares)}`); // questShape（questItemMatch と questHave の材料）
+ok(same(condBag, {}), `G14 依頼の条件の一行（questConditionLine）が、荷物を自分で数えている: ${JSON.stringify(condBag)}`);
+ok(Object.keys(questKinds).sort().join() === "src/quests.ts,src/types.ts,src/web/main.ts", `G14 納品・密売の種類の名前が、決まった3ファイルの外に出ている: ${JSON.stringify(questKinds)}`);
 
 // ---------- 段階2（2b）G10・G11：銘の量と判定は engine（gear-effects.ts）にだけある ----------
 // 効いている銘は curMods() からだけ取る（＝装備の枠だけを読み、場面で切る）。荷物の品を読む経路・場面を見ない経路を足すと、ここで落ちる。
