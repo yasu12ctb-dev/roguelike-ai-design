@@ -23,7 +23,7 @@ import {
 import { SPELLS, spellByKey, warpDamage } from "../spells.ts";
 import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, itemPower, visibleLabel, visibleShort, visibleValue, visiblePower, appraisalFee, canEquip, sellPrice, SMITH_SELL_MUL, MERCHANT_SELL_MUL, oddmentsTier, oddmentsPrice, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
 import { equipItem, unequipItem, identifyOwned } from "../armory.ts";
-import { gearMods, affixEffect, counterWindow, parryDivisor, meleeAffix, lungeCritGrant, nimbleGrant, nimbleCooldown, onGearChanged, type GearMods, type GearScene } from "../gear-effects.ts";
+import { gearMods, affixEffect, counterWindow, parryAffix, parryDivisor, meleeAffix, lungeCritGrant, nimbleGrant, nimbleCooldown, onGearChanged, type GearMods, type GearScene, type ParriedAttack } from "../gear-effects.ts";
 import { ARTIFACT_MIN_DEPTH, rollArtifact, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../loot.ts";
 import {
   renderDeathLine, renderRediscovery, renderRumor, renderArcBeat, matchSetPiece, fillStoryletText, fillDungeonText, fillActorText,
@@ -4162,7 +4162,7 @@ async function raidEndTurn(): Promise<void> {
           continue;
         }
         let dmg = Math.max(1, Math.ceil(h.dmg * diffMods(world.difficulty).chipFrac), h.dmg - armorReduce(ch) - (armorBuffTurns > 0 ? ARMOR_BUFF : 0)); // 比例チップ（v0.121.0・raid も同式）
-        if (guarded) dmg = Math.ceil(dmg / parryDivisor(curMods())); // 剣＝受け流し（v0.149.0＝半減・dive と対称。防衛戦では銘が効かないので、いつも半分）
+        if (guarded) dmg = Math.ceil(dmg / parryDivisor(curMods(), h.effect === "charge" ? "charge" : "plain")); // 剣＝受け流し（v0.149.0＝半減・dive と対称。防衛戦では銘が効かないので、いつも半分）
         if (deathDoorTurns > 0) dmg = 0;
         if (dmg > 0 && shadowGuard > 0) { shadowGuard--; dmg = 0; log(`${h.monster.kind.name}の一撃を、影が引き受けた。`, "dim"); }
         else if (h.effect === "heavy") { hp -= dmg; sfx("boss", 0.16); flashFx("warp"); floatFx(player.x, player.y, String(dmg), "fl-hurt"); log(`${h.monster.kind.name}の渾身の一撃！ ${dmg}の大ダメージ。`, "warn"); }
@@ -5392,13 +5392,20 @@ let stepWaiter: ((dx: number, dy: number) => void) | null = null; // 追いの�
 /** 自分の近接の処理を、この中で行う（この間の撃破が「近接で倒した」になる）。 */
 function inMelee(fn: () => void): void { meleeDepth++; try { fn(); } finally { meleeDepth--; } }
 /** 装備を替えたあとに呼ぶ。外した銘が作った一時の状態を消す・切り詰める（G11。中身は engine）。 */
-function gearChanged(): void {
-  const t = onGearChanged({ counterTurns, nimbleStep, lungeCritTurns }, curMods());
+function gearChanged(replaced: ItemSlot | null = null): void {
+  const t = onGearChanged({ counterTurns, nimbleStep, lungeCritTurns }, curMods(), replaced);
   counterTurns = t.counterTurns; nimbleStep = t.nimbleStep; lungeCritTurns = t.lungeCritTurns;
 }
-/** 装備の枠へ書く・空にする、画面側の入口（この2つだけを使う＝替えたあとの gearChanged を漏らさない）。 */
-function wear(item: Item): { ok: boolean; prev: Item | null } { const r = equipItem(world, item); gearChanged(); return r; }
-function doff(slot: ItemSlot): Item | null { const it = unequipItem(world, slot); gearChanged(); return it; }
+/** 装備の枠へ書く・空にする、画面側の入口（この2つだけを使う＝替えたあとの gearChanged を漏らさない）。
+ *  枠の中の品が実際に替わったときだけ、その枠を engine へ伝える（同じ銘の別の品へ直接替えても、前の品が作った一時の状態は消える）。
+ *  装備できなかった・同じ品をもう一度入れた、では伝えない＝一時の状態はそのまま。 */
+function wear(item: Item): { ok: boolean; prev: Item | null } {
+  const before = world.current?.equipment[item.slot] ?? null;
+  const r = equipItem(world, item);
+  gearChanged(r.ok && before !== item ? item.slot : null);
+  return r;
+}
+function doff(slot: ItemSlot): Item | null { const it = unequipItem(world, slot); gearChanged(it ? slot : null); return it; }
 /** 近接が当たった（狙った1体が生きていれば）：呪詛の＝攻撃を弱める。 */
 function meleeHitAffix(mon: Monster): void {
   const turns = affixEffect(curMods(), "melee_hit").weakTurns;
@@ -5434,9 +5441,10 @@ function meleeKillAffix(): void {
   }
   if (fx.killCleanse) cleanseExposure(ch, fx.killCleanse);
 }
-/** 被弾のあとの銘。m=殴ってきた敵・dmg=実際に受けた傷・parried=受け流しが成功した一撃か。
- *  発動源：傷を受けた（聖別の・身軽な）／近接の傷を受けた＝隣接の敵から（棘の・喰らう）／受け流しが成功した（返しの）。 */
-function hurtAffix(ch: Character, m: Monster, dmg: number, parried: boolean): void {
+/** 被弾のあとの銘。m=殴ってきた敵・dmg=実際に受けた傷（0＝無傷で済んだ）・parried=受け流した一撃の種類（受け流していなければ null）。
+ *  発動源：傷を受けた（聖別の・身軽な）／近接の傷を受けた＝隣接の敵から（棘の・喰らう）／受け流しが成功した（返しの）。
+ *  受け流しが成功していれば、そのあと傷が0になっても（時滑・影・死戸）返しの一太刀は1回出る。傷が条件の銘は、傷が0なら出ない。 */
+function hurtAffix(ch: Character, m: Monster, dmg: number, parried: ParriedAttack | null): void {
   const mods = curMods();
   if (dmg > 0) {
     const fx = affixEffect(mods, "hurt");
@@ -5460,7 +5468,7 @@ function hurtAffix(ch: Character, m: Monster, dmg: number, parried: boolean): vo
     }
   }
   if (parried && hp > 0 && m.hp > 0) {
-    const mul = affixEffect(mods, "parry").riposteMul;
+    const mul = parryAffix(mods, parried).riposteMul; // 突進を受け流したときは「なし」（どれに効くかは engine）
     if (mul) {
       const back = Math.max(1, Math.round((meleeDmg(ch) + (attackBuffTurns > 0 ? ATTACK_BUFF : 0)) * mul));
       m.hp -= back; floatFx(m.x, m.y, String(back), "fl-dmg"); tileFx(m.x, m.y, "tfx-slash");
@@ -6253,11 +6261,13 @@ async function endTurn() {
       // 剣＝受け流し（パリィ）：構え中は隣接の通常近接「1撃だけ」を半減＋反撃の好機。遠隔・溜め大技(heavy)には効かない（それらは退いて見切る既存ルート）。
       //   v0.149.0＝無効化→半減にナーフ（テストプレイFB「受けが強すぎる」・sim検証で半減でも剣の成績はほぼ不変＝安全なナーフ）。
       let guarded = false;
+      let parried: ParriedAttack | null = null; // 受け流した一撃の種類（銘が効くかは engine が決める。突進には効かない）
       if (guardArmed && h.effect !== "heavy" && Math.max(Math.abs(h.monster.x - player.x), Math.abs(h.monster.y - player.y)) <= 1) {
         guardArmed = false; // 1撃のみ消費（複数の同時攻撃なら残りは喰らう＝難易度維持）
         guarded = true;     // 最終ダメージ確定後に半減を適用（0にはしない）
+        parried = h.effect === "charge" ? "charge" : "plain";
         floatFx(player.x, player.y, "受け", "fl-miss"); tileFx(player.x, player.y, "tfx-ready"); tileFx(h.monster.x, h.monster.y, "tfx-slash"); sfx("crit", 0.06);
-        log(`${h.monster.kind.name}の一撃を受け流した――威力を殺し（${parryDivisor(curMods()) === 2 ? "半減" : `${parryDivisor(curMods())}分の1`}）、反撃の好機（次の近接が会心）。`, "cue");
+        log(`${h.monster.kind.name}の一撃を受け流した――威力を殺し（${parryDivisor(curMods(), parried) === 2 ? "半減" : `${parryDivisor(curMods(), parried)}分の1`}）、反撃の好機（次の近接が会心）。`, "cue");
         counterTurns = Math.max(counterTurns, counterWindow(curMods(), "parry"));
       }
       // 弾き（移・v0.130.0・v0.131.0で反射を半減にナーフ）：持続中は遠隔の狙撃を0化し、射手へ半減を撃ち返す（近接には効かない＝時滑/死戸より前に判定）。
@@ -6271,7 +6281,9 @@ async function endTurn() {
       }
       // 秘宝 timeslip（時詠みの懐中時計）：被弾を低確率で完全回避（時をわずかに滑らせる）。死戸/影分けの前に判定。
       if (ch.equipment.relic?.relic === "timeslip" && rng.next() < TIMESLIP_CHANCE) {
-        floatFx(player.x, player.y, "時滑", "fl-miss"); log(`時が滑り、${h.monster.kind.name}の一撃が逸れた。`, "dim"); continue;
+        floatFx(player.x, player.y, "時滑", "fl-miss"); log(`時が滑り、${h.monster.kind.name}の一撃が逸れた。`, "dim");
+        hurtAffix(ch, h.monster, 0, parried); // 受け流しは成立している＝無傷でも、返しの一太刀は出る（傷が条件の銘は出ない）
+        continue;
       }
       // 防具＋硬鱗で軽減。下限＝max(固定1, 素の攻×chipFrac)＝比例チップ（v0.121.0 防具飽和対策：normal+ では
       // 軽減をどれだけ積んでも強敵の一撃は最低限痛い。easy は chipFrac=0＝従来の下限1）。
@@ -6279,7 +6291,7 @@ async function endTurn() {
       dmg = armorBlock(ch, dmg); // 防具 proc「受け／無効化」：一定確率でその一撃を軽減 or 0に（被ダメ確定前）
       if (guarded) { // 剣＝受け流し（v0.149.0＝半減・下限1は ceil が担保）。遺言の残響・剣＝この1回だけ完全無効化（先代の腕前）。
         if (echoBoon === "sword") { echoBoon = null; dmg = 0; log("先代の受けの冴えが宿る――一撃を、完全に殺した。", "cue"); }
-        else dmg = Math.ceil(dmg / parryDivisor(curMods())); // 素は半分。受けの で3分の1（割る数は engine）
+        else dmg = Math.ceil(dmg / parryDivisor(curMods(), parried ?? "plain")); // 素は半分。受けの で3分の1（割る数は engine。突進は素のまま）
       }
       if (deathDoorTurns > 0) dmg = 0; // 死戸＝無敵
       if (dmg > 0 && shadowGuard > 0) { shadowGuard--; dmg = 0; log(`${h.monster.kind.name}の一撃を、影が引き受けた。`, "dim"); } // 影分け
@@ -6319,14 +6331,14 @@ async function endTurn() {
       }
       // 防具 proc（棘/怯み/威圧/清め）：実際に傷を負った時のみ発動（受けは上で dmg に適用済み）
       applyArmorProc(ch, h.monster, dmg);
-      hurtAffix(ch, h.monster, dmg, guarded); // 銘（傷を受けた・近接の傷を受けた・受け流しが成功した）
+      hurtAffix(ch, h.monster, dmg, parried); // 銘（傷を受けた・近接の傷を受けた・受け流しが成功した）
     }
   }
   guardArmed = false; // 受け流しは1敵手番で解決＝残れば読み違い（構えを無駄にした＝一手の丸損）
   for (const m of res.dodges) { floatFx(player.x, player.y, "見切", "fl-miss"); log(`${m.kind.name}の一撃を見切った。`, "dim"); }
   if (res.dodges.length > 0 && hp > 0) { // D. ジャスト見切り→反撃：空振りを誘った直後は次の近接が会心
     if (counterTurns === 0) { tileFx(player.x, player.y, "tfx-ready"); floatFx(player.x, player.y, "反撃の好機", "fl-dmg"); log("空振りの隙が見えた――反撃の好機（次の近接が会心）。", "cue"); }
-    counterTurns = Math.max(counterTurns, counterWindow(curMods(), "dodge")); // 見切りの で延びるのは、潜行の見切りだけ
+    counterTurns = Math.max(counterTurns, counterWindow(curMods(), res.dodgedMelee ? "dodge" : "ranged_dodge")); // 見切りの で延びるのは、潜行で敵の近接を見切ったときだけ（遠隔だけなら素）
     showGuideOnce("guide_dodge_seen", "いま反撃の好機――敵へ踏み込め。"); // 注記C-1（PR4）：初めての見切り成功
   }
   if (companion && companion.hp <= 0) companionDies(); // 相棒の戦死＝化石化

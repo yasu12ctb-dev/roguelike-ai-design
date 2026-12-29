@@ -3,7 +3,7 @@
 //   画面側（web/main.ts）は「いま起きた発動源」を名前で渡して量を受け取るだけで、量の定数も、どの発動源で効くかの判定も持たない（G10）。
 //   銘が効くのは、潜行中に、その品を装備している間だけ（G11）。荷物・保管庫の品は gearMods に入らない。街の防衛戦では何も効かない。
 //   蝕の銘の「装備中の深蝕」だけは、品の数字（exposurePerTurn）として items.ts の銘の表にある（G1 の注記）。ここには置かない。
-import type { Item } from "./types.ts";
+import type { Item, ItemSlot } from "./types.ts";
 
 /** 場面。銘が効くのは dive（潜行）だけ。raid＝街の防衛戦、town＝街。 */
 export type GearScene = "dive" | "raid" | "town";
@@ -155,13 +155,23 @@ export function affixEffect(mods: GearMods, trigger: GearTrigger): AffixAmounts 
 export const COUNTER_WINDOW = 2; // 反撃の好機の、素の長さ（手）
 const PARRY_DIVISOR = 2;         // 受け流しで受ける傷を割る、素の数（半分）
 
-/** 反撃の好機の長さ。見切りで作った好機だけが「見切りの」で延びる。受け流しで作った好機は、素の長さのまま（§10 の案 C）。 */
-export function counterWindow(mods: GearMods, trigger: "dodge" | "parry"): number {
-  return affixEffect(mods, trigger).dodgeWindow ?? COUNTER_WINDOW;
+/** 反撃の好機を作った出来事。dodge＝敵の近接が空振りした／ranged_dodge＝空振りしたのが遠隔の攻撃だけだった／parry＝受け流した。 */
+export type CounterSource = "dodge" | "ranged_dodge" | "parry";
+/** 反撃の好機の長さ。敵の近接を見切って作った好機だけが「見切りの」で延びる（§9.3.1）。
+ *  遠隔の攻撃だけを見切ったとき・受け流しで作ったときは、素の長さのまま（§10 の案 C）。 */
+export function counterWindow(mods: GearMods, source: CounterSource): number {
+  return source === "ranged_dodge" ? COUNTER_WINDOW : affixEffect(mods, source).dodgeWindow ?? COUNTER_WINDOW;
+}
+/** 受け流した一撃の種類。plain＝隣接の通常の近接／charge＝突進してきた一撃。 */
+export type ParriedAttack = "plain" | "charge";
+/** 「受け流しが成功した」で効く銘の量。効くのは、隣接の通常の近接を受け流したときだけ（§9.3.1）。
+ *  突進を受け流したときは「なし」＝素の受け流し（半分・素の好機）のまま。 */
+export function parryAffix(mods: GearMods, attack: ParriedAttack): AffixAmounts {
+  return attack === "plain" ? affixEffect(mods, "parry") : NONE;
 }
 /** 受け流しで受ける傷を割る数（素は2＝半分。「受けの」で3）。 */
-export function parryDivisor(mods: GearMods): number {
-  return affixEffect(mods, "parry").parryDiv ?? PARRY_DIVISOR;
+export function parryDivisor(mods: GearMods, attack: ParriedAttack): number {
+  return parryAffix(mods, attack).parryDiv ?? PARRY_DIVISOR;
 }
 
 // ---------- 近接が当たった ----------
@@ -213,12 +223,20 @@ export interface GearTemp {
   lungeCritTurns: number; // 次の近接が会心になる残り（踏みの）
 }
 /** 装備を替えたあとに呼ぶ。外した銘が作った一時の状態を消す・切り詰める（G11）。
- *  延びた好機は素の長さへ切り詰め、ただで動ける1歩と踏み込みのあとの会心は消す。いまの装備にその銘があれば、そのまま残す。
+ *  延びた好機は素の長さへ切り詰め、ただで動ける1歩と踏み込みのあとの会心は消す。
+ *  replaced＝中の品が入れ替わった・空になった枠（替わっていなければ null）。一時の状態は「それを作った品」のものなので、
+ *  その枠の銘が作った状態は、新しい品が同じ銘を持っていても消す。ほかの枠の銘が作った状態は、その銘がいまも効いていれば残す。
  *  「追いの」の1歩は、倒した手番の中で使うか見送るかが決まり、手番をまたいで残らない（その間は装備を替えられない）。 */
-export function onGearChanged(temp: GearTemp, mods: GearMods): GearTemp {
+export function onGearChanged(temp: GearTemp, mods: GearMods, replaced: ItemSlot | null): GearTemp {
+  // その量を出す銘が、入れ替わっていない枠でいまも効いているか
+  const kept = (trigger: GearTrigger, name: keyof AffixAmounts): boolean =>
+    (["weapon", "armor"] as const).some((slot) => {
+      const key = mods[slot];
+      return slot !== replaced && !!key && !!AFFIX_EFFECTS.get(key)?.on[trigger]?.[name];
+    });
   return {
-    counterTurns: affixEffect(mods, "dodge").dodgeWindow ? temp.counterTurns : Math.min(temp.counterTurns, COUNTER_WINDOW),
-    nimbleStep: temp.nimbleStep && !!affixEffect(mods, "hurt").nimbleFree,
-    lungeCritTurns: affixEffect(mods, "lunge_through").lungeCritFor ? temp.lungeCritTurns : 0,
+    counterTurns: kept("dodge", "dodgeWindow") ? temp.counterTurns : Math.min(temp.counterTurns, COUNTER_WINDOW),
+    nimbleStep: temp.nimbleStep && kept("hurt", "nimbleFree"),
+    lungeCritTurns: kept("lunge_through", "lungeCritFor") ? temp.lungeCritTurns : 0,
   };
 }

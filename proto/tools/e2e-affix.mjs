@@ -77,6 +77,7 @@ async function setup(gear = {}) {
   await settle();
   await T("idReset", 500, 0);
   await T("afxArena", 4);
+  await T("afxDoff", "relic"); // 秘宝は、要る試験が自分で着ける（時計が残ると、被弾がときどき逸れる）
   const w = gear.w ?? [SWORD, null], a = gear.a ?? [ARMOR, null];
   const okW = await T("afxWear", w[0], w[1], ENC), okA = await T("afxWear", a[0], a[1], 0);
   for (const [b, k] of gear.bag ?? []) if (!(await T("afxStow", b, k, b === ARMOR ? 0 : ENC))) throw new Error(`荷物へ入れられない: ${b} ${k}`);
@@ -131,14 +132,16 @@ async function kill(gear, o = {}) {
   return { before, after: await st(), id2, dead: !(await mon(id))?.alive };
 }
 const OFF_KILL = [["spell", "術"], ["poison", "毒"], ["mate", "相棒"]]; // 「近接で倒した」の隣の発動源（何で倒すか・試験名）
-/** 東隣の敵の一撃を受ける。o.guard＝受け流しの構え／o.step＝西へ動いて見切る。 */
+/** 東隣の敵の一撃を受ける。o.guard＝受け流しの構え／o.step＝西へ動いて見切る／o.relic＝秘宝を着ける／o.seed＝行動の直前に画面側の乱数の種を決める。 */
 async function defend(gear, o = {}) {
   await setup(gear);
+  if (o.relic && !(await T("giveRelic", o.relic))) throw new Error(`秘宝を着けられない: ${o.relic}`);
   const id = await T("afxSpawn", 1, 0, { hp: 200, maxHp: 200, dmg: 11 });
   await T("afxPlan");
   if (o.heavy) await T("forceHeavy", 1, 0); // 予告した一手を、溜めの大技にする
   if (o.guard) await T("armGuard");
   await T("afxSet", { exposure: 1, shadow: o.shadow ? 1 : 0 });
+  if (o.seed !== undefined) await T("idSeed", o.seed);
   const before = await st();
   await act(o.step ? -1 : 0, 0);
   const after = await st(), m = await mon(id);
@@ -439,6 +442,97 @@ ok("素の会心は ×1.2", CRIT === r(D * 1.2), `${CRIT}`);
   const b = await defend(bagged), bare = await defend({});
   ok("G11 荷物の防具の銘（棘の・身軽な）は効かない", b.monLoss === 0 && !b.nimble && b.hurt === bare.hurt);
   ok("G11 荷物の防具の銘（見切りの）は効かない", (await defend(bagged, { step: true })).counter === 2);
+}
+
+// ================= 初回の実装の検収の指摘の回帰（P2-01〜04） =================
+{
+  const plain = await defend({}), plainGuard = await defend({}, { guard: true });
+
+  // ---- P2-01：遠隔の攻撃だけを見切った好機は、「見切りの」でも2手（§9.3.1 の「見切った」は、敵の近接が空振りしたとき） ----
+  /** 南3マスの射手（o.melee なら東隣の敵も）の予告から、西へ1歩退いて見切る。 */
+  const evade = async (gear, o = {}) => {
+    await setup(gear);
+    await T("afxSpawn", 0, 3, { hp: 200, maxHp: 200, dmg: 11, ranged: true });
+    if (o.melee) await T("afxSpawn", 1, 0, { hp: 200, maxHp: 200, dmg: 11 });
+    await T("afxPlan");
+    const intents = (await T("afxMons")).map((m) => m.intent);
+    const before = await st(); await act(-1, 0); const after = await st();
+    return { aimed: intents.length === (o.melee ? 2 : 1) && intents.every((i) => i === "attack"), hurt: before.hp - after.hp, counter: after.counterTurns };
+  };
+  const evNone = await evade({}), evFs = await evade(A("foresee")), evMix = await evade(A("foresee"), { melee: true });
+  ok("P2-01 素：遠隔の攻撃を見切ると、傷を受けず好機2手", evNone.aimed && evNone.hurt === 0 && evNone.counter === 2, JSON.stringify(evNone));
+  ok("P2-01 見切りの［隣］遠隔の攻撃だけを見切った好機は2手", evFs.aimed && evFs.hurt === 0 && evFs.counter === 2, JSON.stringify(evFs));
+  ok("P2-01 見切りの：遠隔と近接を同時に見切ったら3手", evMix.aimed && evMix.hurt === 0 && evMix.counter === 3, JSON.stringify(evMix));
+
+  // ---- P2-02：受け流しが成立したあと無傷になっても（時滑・影）、返しの一太刀は1回出る。傷が条件の銘は出ない ----
+  const CLOCK = "時詠みの懐中時計";
+  let slip = null, hold = null; // 時滑が起きる種・起きない種（行動の直前に種を決める）
+  for (let seed = 1; seed <= 60 && (slip === null || hold === null); seed++) {
+    const d = await defend({}, { guard: true, relic: CLOCK, seed });
+    if (d.hurt === 0) slip ??= seed; else hold ??= seed;
+  }
+  ok("P2-02 時滑が起きる種と起きない種がある", slip !== null && hold !== null, JSON.stringify([slip, hold]));
+  const slipWith = (gear) => defend(gear, { guard: true, relic: CLOCK, seed: slip });
+  const sNone = await slipWith({}), sRp = await slipWith(W("riposte"));
+  ok("P2-02 素：受け流したあと時滑で逸れると、無傷・好機2手・敵も無傷", sNone.hurt === 0 && sNone.counter === 2 && sNone.monLoss === 0, JSON.stringify(sNone.monLoss));
+  ok("P2-02 返しの：受け流したあと時滑で無傷になっても、返しの一太刀は1回出る", sRp.hurt === 0 && sRp.counter === 2 && sRp.monLoss === D, `${sRp.monLoss}`);
+  const sTh = await slipWith({ w: [SWORD, "riposte"], a: [ARMOR, "thorn"] }), sNb = await slipWith({ w: [SWORD, "riposte"], a: [ARMOR, "nimble"] }), sCs = await slipWith({ w: [SWORD, "riposte"], a: [ARMOR, "consecr"] });
+  ok("P2-02 時滑で無傷なら、傷が条件の銘（棘の・身軽な・聖別の）は出ない", sTh.monLoss === D && !sNb.nimble && near(sCs.expDrop, sNone.expDrop), JSON.stringify([sTh.monLoss, sNb.nimble, sCs.expDrop, sNone.expDrop]));
+  const hRp = await defend(W("riposte"), { guard: true, relic: CLOCK, seed: hold });
+  ok("P2-02 時滑が起きない種では、受け流しの傷は半分・返しは1回", hRp.hurt === plainGuard.hurt && hRp.monLoss === D, JSON.stringify([hRp.hurt, hRp.monLoss]));
+  ok("P2-02 返しの［隣］構えていなければ、時滑で逸れても返さない", (await defend(W("riposte"), { relic: CLOCK, seed: slip })).monLoss === 0);
+  const shNone = await defend({}, { guard: true, shadow: true }), shRp = await defend(W("riposte"), { guard: true, shadow: true }), shTh = await defend(A("thorn"), { guard: true, shadow: true });
+  ok("P2-02 返しの：受け流したあと影が引き受けて無傷でも、返しの一太刀は1回出る（素は返さない）", shNone.hurt === 0 && shNone.monLoss === 0 && shRp.hurt === 0 && shRp.monLoss === D, JSON.stringify([shNone.monLoss, shRp.monLoss]));
+  ok("P2-02 影が引き受けて無傷なら、棘の は返さない", shTh.hurt === 0 && shTh.monLoss === 0);
+
+  // ---- P2-03：受け流しの銘（返しの・受けの）が効くのは、隣接の通常の近接だけ。突進には効かない（素の受け流しは効く） ----
+  /** 東3マスの突貫獣の突進を受ける（o.guard＝構える）。o.next＝隣に残った敵の、次の通常の近接も構えて受ける。 */
+  const charged = async (gear, o = {}) => {
+    await setup(gear);
+    const id = await T("afxSpawn", 3, 0, { key: "charger", hp: 200, maxHp: 200, dmg: 11 });
+    await T("afxPlan");
+    if (o.guard) await T("armGuard");
+    const b = await st(); await act(0, 0); const a = await st(), m = await mon(id);
+    const first = { hurt: b.hp - a.hp, monLoss: 200 - m.hp, counter: a.counterTurns, dx: m.x - a.px };
+    if (!o.next) return first;
+    await T("afxPlan"); await T("armGuard");
+    const b2 = await st(); await act(0, 0); const a2 = await st(), m2 = await mon(id);
+    return { ...first, next: { hurt: b2.hp - a2.hp, monLoss: m.hp - m2.hp, dx: m2.x - a2.px } };
+  };
+  const cBare = await charged({}), cGuard = await charged({}, { guard: true });
+  ok("P2-03 素：3マス先からの突進が当たり、構えていれば受け流せる（半分・好機2手・敵は無傷）", cBare.hurt > 0 && cBare.dx === 1 && cGuard.hurt === Math.ceil(cBare.hurt / 2) && cGuard.counter === 2 && cGuard.monLoss === 0, JSON.stringify([cBare, cGuard]));
+  const cRp = await charged(W("riposte"), { guard: true, next: true });
+  ok("P2-03 返しの［隣］突進を受け流しても返さない", cRp.hurt === cGuard.hurt && cRp.monLoss === 0 && cRp.counter === 2, JSON.stringify(cRp));
+  ok("P2-03 返しの：突進のあとの通常の近接を受け流すと、返す", cRp.next.hurt === plainGuard.hurt && cRp.next.monLoss === D, JSON.stringify(cRp.next));
+  const cGd = await charged(A("guard"), { guard: true, next: true });
+  ok("P2-03 受けの［隣］突進を受け流した傷は、素と同じ半分", cGd.hurt === cGuard.hurt, `${cGd.hurt} / ${cGuard.hurt}`);
+  ok("P2-03 受けの：突進のあとの通常の近接を受け流すと、3分の1", cGd.next.hurt === Math.ceil(plain.hurt / 3) && cGd.next.hurt < plainGuard.hurt, JSON.stringify(cGd.next));
+  const cTh = await charged(A("thorn"));
+  ok("棘の：突進の傷でも返す（隣接の敵からの近接の傷）", cTh.hurt === cBare.hurt && cTh.monLoss === Math.max(1, r(cTh.hurt * 0.4)), JSON.stringify(cTh));
+
+  // ---- P2-04：同じ銘の別の品へ直接替えても、前の品が作った一時の状態は消える。ほかの枠・装備できなかったときは残る ----
+  await defend(A("foresee"), { step: true });
+  const refused = await T("idTryEquip", ARMOR, "foresee", 0); // 未鑑定の品は装備できない
+  const kept = await st();
+  ok("P2-04 装備できなかったときは、延びた好機はそのまま", refused === false && kept.counterTurns === 3 && !/\+1/.test(kept.armor), JSON.stringify([refused, kept.counterTurns, kept.armor]));
+  await T("giveRelic", CLOCK);
+  ok("P2-04 秘宝を着けただけなら、延びた好機はそのまま", (await st()).counterTurns === 3);
+  await T("afxWear", ARMOR, "foresee", 1);
+  const direct = await st();
+  ok("P2-04 見切りの：同じ銘の別の防具へ直接替えると、残り2手", direct.counterTurns === 2 && direct.mods.armor === "foresee" && /\+1/.test(direct.armor), JSON.stringify([direct.counterTurns, direct.armor]));
+  await defend(A("foresee"), { step: true }); await T("afxDoff", "armor"); await T("afxWear", ARMOR, "foresee", 1);
+  ok("P2-04 見切りの：外してから同じ銘を着けても、直接替えたときと同じ（残り2手）", (await st()).counterTurns === direct.counterTurns);
+  await defend(A("nimble")); await T("afxWear", ARMOR, "nimble", 1);
+  const nb = await st();
+  ok("P2-04 身軽な：同じ銘の別の防具へ直接替えると、ただの1歩は消える", !nb.nimbleStep && nb.mods.armor === "nimble" && /\+1/.test(nb.armor), JSON.stringify([nb.nimbleStep, nb.armor]));
+  await defend(A("nimble")); await T("afxWear", SWORD, "hunt", ENC);
+  ok("P2-04 身軽な：武器を替えただけなら、ただの1歩は残る", (await st()).nimbleStep);
+  await lunge(W("lunge")); await T("afxWear", SWORD, "lunge", 1);
+  const lg = await st();
+  ok("P2-04 踏みの：同じ銘の別の武器へ直接替えると、貫いたあとの会心は消える", lg.lungeCritTurns === 0 && lg.mods.weapon === "lunge" && /\+1/.test(lg.weapon), JSON.stringify([lg.lungeCritTurns, lg.weapon]));
+  await lunge(W("lunge")); await T("afxWear", ARMOR, "thorn", 0);
+  ok("P2-04 踏みの：防具を替えただけなら、貫いたあとの会心は残る", (await st()).lungeCritTurns === 2);
+  await T("afxDoff", "relic");
 }
 
 // ================= 375×812：銘の説明が足された品の行が、装備・荷物の画面に収まる =================

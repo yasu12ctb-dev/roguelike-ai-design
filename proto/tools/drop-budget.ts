@@ -243,7 +243,7 @@ const TRAIL_ARG: Record<string, number> = { rollKillGear: 3, rollBossGear: 3, ro
 //   amountDecls＝量と同じ名前の宣言（あってはならない）。affixNumbers＝銘の処理の関数の中の数値（量の直書きを見つける）。
 const gearCalls: Record<string, number> = {}, amountReads: Record<string, number> = {}, counterSets: Record<string, number> = {}, wearCalls: Record<string, number> = {}, exposureCalls: Record<string, number> = {};
 const amountDecls: Record<string, number> = {}, affixNumbers: Record<string, number> = {}, windowNames: Record<string, number> = {};
-const MODS_ARG: Record<string, number> = { gearMods: 0, affixEffect: 0, counterWindow: 0, parryDivisor: 0, meleeAffix: 0, lungeCritGrant: 0, nimbleGrant: 0, nimbleCooldown: 0, onGearChanged: 1 }; // 効いている銘（gearMods は装備）を受け取る引数の位置
+const MODS_ARG: Record<string, number> = { gearMods: 0, affixEffect: 0, counterWindow: 0, parryAffix: 0, parryDivisor: 0, meleeAffix: 0, lungeCritGrant: 0, nimbleGrant: 0, nimbleCooldown: 0, onGearChanged: 1 }; // 効いている銘（gearMods は装備）を受け取る引数の位置
 const AMOUNT_NAMES = new Set<string>(AFFIX_AMOUNT_NAMES), plain = (x: string) => x.replace(/_/g, "").toLowerCase(), AMOUNT_PLAIN = new Set([...AMOUNT_NAMES].map(plain));
 const AFFIX_FNS = new Set(["curMods", "inMelee", "gearChanged", "wear", "doff", "meleeHitAffix", "meleeCritAffix", "meleeKillAffix", "hurtAffix", "naginataJab", "stepTo", "plainFloor", "chaseStepPrompt"]);
 let stepIn = "";
@@ -268,8 +268,10 @@ for (const path of files(join(ROOT, "src"))) {
     if (ts.isIdentifier(n) && n.text === "COUNTER_WINDOW") add(windowNames, n); // 好機の素の長さの名前（engine と検査のほかに出てはならない）
     if (name === "src/web/main.ts") {
       if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text in MODS_ARG) { // engine の関数を呼ぶ箇所
-        const a = n.arguments[MODS_ARG[n.expression.text]], trig = n.arguments.find((x) => ts.isStringLiteral(x));
-        add(gearCalls, n, ` ${n.expression.text}(${a ? a.getText(sf) : "なし"}${trig ? `, ${trig.getText(sf)}` : ""})`);
+        // 効いている銘の引数と、「何が起きたか」を渡す引数（発動源の名前・出来事の種類・入れ替わった枠）を記録する。状況の記録（{…}）は見ない。
+        const a = n.arguments[MODS_ARG[n.expression.text]];
+        const what = n.arguments.filter((x) => x !== a && !ts.isObjectLiteralExpression(x)).map((x) => `, ${x.getText(sf)}`).join("");
+        add(gearCalls, n, ` ${n.expression.text}(${a ? a.getText(sf) : "なし"}${what})`);
       }
       if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(equipItem|unequipItem|wear|doff)$/.test(n.expression.text)) add(wearCalls, n, ` ${n.expression.text}`);
       if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "equipExposure") add(exposureCalls, n); // 装備の深蝕（蝕の銘を含む）を課す箇所
@@ -385,27 +387,29 @@ ok(same(unids, UNIDS), `G5 未鑑定の旗へ書く箇所が表と違う: ${JSON
 // ---------- 段階2（2b）G10・G11：銘の量と判定は engine（gear-effects.ts）にだけある ----------
 // 効いている銘は curMods() からだけ取る（＝装備の枠だけを読み、場面で切る）。荷物の品を読む経路・場面を見ない経路を足すと、ここで落ちる。
 const GEAR_CALLS = {
-  "src/web/main.ts curMods gearMods(world.current?.equipment)": 1,
-  "src/web/main.ts gearChanged onGearChanged(curMods())": 1,
+  "src/web/main.ts curMods gearMods(world.current?.equipment, scene)": 1,         // 場面（潜行・防衛戦・街）を渡す
+  "src/web/main.ts gearChanged onGearChanged(curMods(), replaced)": 1,             // 入れ替わった枠を伝える（同じ銘の別の品へ替えても、前の品が作った状態は消える）
   "src/web/main.ts meleeWithPositioning meleeAffix(curMods())": 1,                 // 近接が当たった（倍率・挟撃・会心）
   'src/web/main.ts meleeHitAffix affixEffect(curMods(), "melee_hit")': 1,          // 近接が当たった（呪詛の）
   'src/web/main.ts meleeCritAffix affixEffect(curMods(), "melee_crit")': 1,        // 近接が会心だった（崩しの・業火の）
   'src/web/main.ts （関数の外） affixEffect(curMods(), "melee_crit")': 1,          // 近接が会心だった（押しの＝critPushCells）
   'src/web/main.ts meleeKillAffix affixEffect(curMods(), "melee_kill")': 1,        // 近接で倒した（追いの・飢えた・祓いの）
   'src/web/main.ts hurtAffix affixEffect(mods, "hurt")': 1,                        // 傷を受けた（聖別の）
-  "src/web/main.ts hurtAffix nimbleGrant(mods)": 1,                                // 傷を受けた（身軽な）
+  "src/web/main.ts hurtAffix nimbleGrant(mods, nimbleCd)": 1,                                // 傷を受けた（身軽な）
   'src/web/main.ts hurtAffix affixEffect(mods, "melee_hurt")': 1,                  // 近接の傷を受けた（棘の・喰らう）
-  'src/web/main.ts hurtAffix affixEffect(mods, "parry")': 1,                       // 受け流しが成功した（返しの）
+  "src/web/main.ts hurtAffix parryAffix(mods, parried)": 1,                        // 受け流しが成功した（返しの。受け流した一撃の種類を渡す＝突進に効くかは engine）
   "src/web/main.ts lungeThrough lungeCritGrant(curMods())": 1,                     // 踏み込みで貫いた（踏みの）
   'src/web/main.ts spearStrike affixEffect(curMods(), "passive")': 1,              // 常時（懐の・槍）
   'src/web/main.ts moveOrInteract affixEffect(curMods(), "passive")': 1,           // 常時（懐の・薙刀）
   'src/web/main.ts addExp affixEffect(curMods(), "passive")': 1,                   // 常時（静謐な）
   'src/web/main.ts castSpell affixEffect(curMods(), "passive")': 1,                // 常時（澄みの）
   "src/web/main.ts endTurn nimbleCooldown(curMods())": 1,                          // 身軽なの効かない間
-  'src/web/main.ts endTurn counterWindow(curMods(), "parry")': 1, 'src/web/main.ts endTurn counterWindow(curMods(), "dodge")': 1,       // 潜行の受け流し・見切り
-  "src/web/main.ts endTurn parryDivisor(curMods())": 3,                            // 潜行の受け流しの傷（ログの文面2・計算1）
+  'src/web/main.ts endTurn counterWindow(curMods(), "parry")': 1,                  // 潜行の受け流し
+  'src/web/main.ts endTurn counterWindow(curMods(), res.dodgedMelee ? "dodge" : "ranged_dodge")': 1, // 潜行の見切り（遠隔の攻撃だけを見切ったかは engine の結果）
+  "src/web/main.ts endTurn parryDivisor(curMods(), parried)": 2,                   // 潜行の受け流しの傷（ログの文面2）
+  'src/web/main.ts endTurn parryDivisor(curMods(), parried ?? "plain")': 1,        // 潜行の受け流しの傷（計算1）
   'src/web/main.ts raidEndTurn counterWindow(curMods(), "parry")': 1, 'src/web/main.ts raidEndTurn counterWindow(curMods(), "dodge")': 1, // 防衛戦の受け流し・見切り（効いている銘が無いので2手）
-  "src/web/main.ts raidEndTurn parryDivisor(curMods())": 1,                        // 防衛戦の受け流しの傷（いつも半分）
+  'src/web/main.ts raidEndTurn parryDivisor(curMods(), h.effect === "charge" ? "charge" : "plain")': 1, // 防衛戦の受け流しの傷（いつも半分）
 };
 ok(same(gearCalls, GEAR_CALLS), `G10 engine の銘の関数を呼ぶ箇所が表と違う: ${JSON.stringify(gearCalls)}`);
 // 量を読む箇所。ここに無い関数が量を読むか、同じ量を別の発動源の処理で読むと落ちる。
@@ -433,7 +437,7 @@ const AFFIX_NUMBERS = {
 ok(same(affixNumbers, AFFIX_NUMBERS), `G10 銘の処理の関数の中の数値が表と違う: ${JSON.stringify(affixNumbers)}`);
 // 反撃の好機へ入る値。長さは engine の counterWindow が返す値だけ（直接の数は 0 と、試験用の入口だけ）。
 const COUNTER_SETS = {
-  'src/web/main.ts endTurn ← Math.max(counterTurns, counterWindow(curMods(), "parry"))': 1, 'src/web/main.ts endTurn ← Math.max(counterTurns, counterWindow(curMods(), "dodge"))': 1,
+  'src/web/main.ts endTurn ← Math.max(counterTurns, counterWindow(curMods(), "parry"))': 1, 'src/web/main.ts endTurn ← Math.max(counterTurns, counterWindow(curMods(), res.dodgedMelee ? "dodge" : "ranged_dodge"))': 1,
   'src/web/main.ts raidEndTurn ← Math.max(counterTurns, counterWindow(curMods(), "parry"))': 1, 'src/web/main.ts raidEndTurn ← Math.max(counterTurns, counterWindow(curMods(), "dodge"))': 1,
   "src/web/main.ts endTurn ← --": 1, "src/web/main.ts raidEndTurn ← --": 1,           // 手番ごとに1減る
   "src/web/main.ts meleeWithPositioning ← 0": 1,                                       // 会心で使い切る
@@ -442,7 +446,7 @@ const COUNTER_SETS = {
   "src/web/main.ts （関数の外） ← n": 1, "src/web/main.ts （関数の外） ← o.counter": 1, "src/web/main.ts （関数の外） ← 0": 1, // 試験用の入口（setCounter・afxSet・afxArena）
 };
 ok(same(counterSets, COUNTER_SETS), `G10 反撃の好機へ代入する箇所が表と違う: ${JSON.stringify(counterSets)}`);
-ok(same(windowNames, { "src/gear-effects.ts （関数の外）": 1, "src/gear-effects.ts counterWindow": 1, "src/gear-effects.ts onGearChanged": 1, "src/item-check.ts （関数の外）": 2 }), // 定義・engine の2関数・検査
+ok(same(windowNames, { "src/gear-effects.ts （関数の外）": 1, "src/gear-effects.ts counterWindow": 2, "src/gear-effects.ts onGearChanged": 1, "src/item-check.ts （関数の外）": 2 }), // 定義・engine の2関数・検査
   `G10 好機の素の長さ（COUNTER_WINDOW）の出現が表と違う: ${JSON.stringify(windowNames)}`);
 // 装備の付け外し：画面側は wear・doff だけを呼ぶ（＝替えたあと必ず gearChanged が走る。G11）。armory.ts の関数を直接呼ぶのは、その2つの中だけ。
 const EXPOSURE_CALLS = { "src/web/main.ts stairsPrompt": 1 }; // 下り階段を降りるとき（潜行だけ）

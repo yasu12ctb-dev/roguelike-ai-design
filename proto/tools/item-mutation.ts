@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const I = "src/items.ts", A = "src/armory.ts", L = "src/loot.ts", M = "src/web/main.ts", G = "src/gear-effects.ts";
+const I = "src/items.ts", A = "src/armory.ts", L = "src/loot.ts", M = "src/web/main.ts", G = "src/gear-effects.ts", DG = "src/dungeon.ts";
 const ITEM = "src/item-check.ts", DROP = "tools/drop-budget.ts", SAVE = "tools/stress-save.ts", GOLD = "src/golden.ts", DET = "tools/determinism.ts", E2E = "tools/e2e-identify.mjs", E2A = "tools/e2e-affix.mjs";
 const inBrowser = (script: string) => script === E2E || script === E2A;
 type Mut = { id: string; what: string; run: string; expect: RegExp; edits: [string, string, string][] };
@@ -73,16 +73,16 @@ const MUTS: Mut[] = [
   // ================= 段階2b：銘の挙動（G10〜G12・G8） =================
   // ---------- G10 銘の効き目は engine の1つの表から出る ----------
   { id: "G10-a", what: "表の量を1つ変える（狩りの ×1.25 → ×1.5）", run: ITEM, expect: /❌ G10 狩りの は「melee_hit」で、表の量を返す/, edits: [[G, "on: { melee_hit: { huntMul: 1.25, huntBelow: 0.5 } }", "on: { melee_hit: { huntMul: 1.5, huntBelow: 0.5 } }"]] },
-  { id: "G10-b", what: "counterWindow が発動源を見ない（受け流しでも延びる）", run: ITEM, expect: /❌ G12 受け流しの好機は、どの銘でも2手/, edits: [[G, "return affixEffect(mods, trigger).dodgeWindow ?? COUNTER_WINDOW;", 'return affixEffect(mods, "dodge").dodgeWindow ?? COUNTER_WINDOW;']] },
+  { id: "G10-b", what: "counterWindow が発動源を見ない（受け流しでも延びる）", run: ITEM, expect: /❌ G12 受け流しの好機は、どの銘でも2手/, edits: [[G, "affixEffect(mods, source).dodgeWindow ?? COUNTER_WINDOW;", 'affixEffect(mods, "dodge").dodgeWindow ?? COUNTER_WINDOW;']] },
   { id: "G10-c", what: "画面側に量を直書きする（棘の 40%）", run: DROP, expect: /❌ G10 銘の量を読む箇所が表と違う/, edits: [[M, "const recoil = Math.max(1, Math.round(dmg * near.thornFrac));", "const recoil = Math.max(1, Math.round(dmg * 0.4));"]] },
   { id: "G10-d", what: "画面側に量の数値を足す（業火の 50% を 0.5 と書く）", run: DROP, expect: /❌ G10 銘の処理の関数の中の数値が表と違う/, edits: [[M, "const splash = Math.max(1, Math.round(dmg * fx.splashFrac));", "const splash = Math.max(1, Math.round(dmg * (fx.splashFrac ? 0.5 : 0)));"]] },
   { id: "G10-e", what: "画面側に、量と同じ名前の定数を置く", run: DROP, expect: /❌ G10 画面側に、銘の量と同じ名前の宣言・項目がある/, edits: [[M, "let lungeCritTurns = 0;  // 踏みの", "const THORN_FRAC = 0.4; void THORN_FRAC;\nlet lungeCritTurns = 0;  // 踏みの"]] },
-  { id: "G10-f", what: "見切りの好機を、画面側の数で直接入れる", run: DROP, expect: /❌ G10 反撃の好機へ代入する箇所が表と違う/, edits: [[M, 'counterTurns = Math.max(counterTurns, counterWindow(curMods(), "dodge")); // 見切りの で延びるのは、潜行の見切りだけ', "counterTurns = 2;"]] },
+  { id: "G10-f", what: "見切りの好機を、画面側の数で直接入れる", run: DROP, expect: /❌ G10 反撃の好機へ代入する箇所が表と違う/, edits: [[M, 'counterTurns = Math.max(counterTurns, counterWindow(curMods(), res.dodgedMelee ? "dodge" : "ranged_dodge")); // 見切りの で延びるのは、潜行で敵の近接を見切ったときだけ（遠隔だけなら素）', "counterTurns = 2;"]] },
   { id: "G10-g", what: "好機の素の長さの定数を、画面側へ戻す", run: DROP, expect: /❌ G10 好機の素の長さ（COUNTER_WINDOW）の出現が表と違う/, edits: [[M, "let lungeCritTurns = 0;  // 踏みの", "const COUNTER_WINDOW = 2; void COUNTER_WINDOW;\nlet lungeCritTurns = 0;  // 踏みの"]] },
   // ---------- G11 潜行中に装備している間だけ効く ----------
   { id: "G11-a", what: "街の防衛戦でも効かせる（engine が場面を見ない）", run: ITEM, expect: /❌ G11 raid では効かない/, edits: [[G, 'if (scene !== "dive" || !equipment) return NO_MODS;', "if (!equipment) return NO_MODS;"]] },
-  { id: "G11-b", what: "外しても、延びた好機を切り詰めない", run: ITEM, expect: /❌ G11 全部外すと、好機は2手へ/, edits: [[G, "counterTurns: affixEffect(mods, \"dodge\").dodgeWindow ? temp.counterTurns : Math.min(temp.counterTurns, COUNTER_WINDOW),", "counterTurns: temp.counterTurns,"]] },
-  { id: "G11-c", what: "外しても、ただの1歩と貫いたあとの会心を消さない", run: ITEM, expect: /❌ G11 全部外すと、好機は2手へ/, edits: [[G, "nimbleStep: temp.nimbleStep && !!affixEffect(mods, \"hurt\").nimbleFree,", "nimbleStep: temp.nimbleStep,"]] },
+  { id: "G11-b", what: "外しても、延びた好機を切り詰めない", run: ITEM, expect: /❌ G11 全部外すと、好機は2手へ/, edits: [[G, "counterTurns: kept(\"dodge\", \"dodgeWindow\") ? temp.counterTurns : Math.min(temp.counterTurns, COUNTER_WINDOW),", "counterTurns: temp.counterTurns,"]] },
+  { id: "G11-c", what: "外しても、ただの1歩と貫いたあとの会心を消さない", run: ITEM, expect: /❌ G11 全部外すと、好機は2手へ/, edits: [[G, "nimbleStep: temp.nimbleStep && kept(\"hurt\", \"nimbleFree\"),", "nimbleStep: temp.nimbleStep,"]] },
   { id: "G11-d", what: "未鑑定の品・枠の合わない品でも効かせる", run: ITEM, expect: /❌ G11 (未鑑定の品は効かない|枠の合わない品は効かない)/, edits: [[G, "if (!it || it.unidentified || it.slot !== slot || !it.affix) return null;", "if (!it || !it.affix) return null;"]] },
   { id: "G11-e", what: "荷物の品も読む（画面側が、効いている銘を荷物から作る）", run: DROP, expect: /❌ G10 engine の銘の関数を呼ぶ箇所が表と違う/, edits: [[M, "return gearMods(world.current?.equipment, scene);", "return gearMods({ weapon: world.current?.gearBag?.[0] ?? world.current?.equipment.weapon, armor: world.current?.equipment.armor }, scene);"]] },
   { id: "G11-f", what: "拾い物の窓が、armory の関数を直に呼ぶ（装備を替えたあとの処理が抜ける）", run: DROP, expect: /❌ G11 装備の付け外しを呼ぶ箇所が表と違う/, edits: [[M, "  if (r.pick === 1 && wear(item).ok) {", "  if (r.pick === 1 && equipItem(world, item).ok) {"]] },
@@ -91,6 +91,12 @@ const MUTS: Mut[] = [
   // ---------- G12 各銘は、決めた発動源でだけ効く ----------
   { id: "G12-a", what: "表の発動源を取り違える（棘の を「傷を受けた」へ）", run: ITEM, expect: /❌ G1[02] 棘の は「(melee_hurt|hurt)」/, edits: [[G, "on: { melee_hurt: { thornFrac: 0.4 } }", "on: { hurt: { thornFrac: 0.4 } }"]] },
   { id: "G12-b", what: "受け流しの箇所に、見切りの発動源を渡す", run: DROP, expect: /❌ G10 engine の銘の関数を呼ぶ箇所が表と違う/, edits: [[M, '\n        counterTurns = Math.max(counterTurns, counterWindow(curMods(), "parry"));', '\n        counterTurns = Math.max(counterTurns, counterWindow(curMods(), "dodge"));']] },
+  // ---------- 2b：初回の実装の検収の指摘（P2-01〜04）の回帰 ----------
+  { id: "2b-P2-01a", what: "遠隔の攻撃を見切っても「近接を見切った」に数える（engine の結果）", run: ITEM, expect: /❌ G12 遠隔の攻撃だけを見切った: 近接の見切りに数えない/, edits: [[DG, "if (m.intent.ranged !== true) dodgedMelee = true;", "dodgedMelee = true;"]] },
+  { id: "2b-P2-01b", what: "遠隔の攻撃だけを見切った好機も「見切りの」で延ばす（engine の長さ）", run: ITEM, expect: /❌ G12 遠隔の攻撃だけを見切った好機は、どの銘でも2手/, edits: [[G, "return source === \"ranged_dodge\" ? COUNTER_WINDOW : affixEffect(mods, source).dodgeWindow ?? COUNTER_WINDOW;", "return affixEffect(mods, source === \"ranged_dodge\" ? \"dodge\" : source).dodgeWindow ?? COUNTER_WINDOW;"]] },
+  { id: "2b-P2-03a", what: "突進を受け流したときも、受け流しの銘を効かせる（engine）", run: ITEM, expect: /❌ G12 突進を受け流したときは、どの銘でも半分・返しなし/, edits: [[G, "return attack === \"plain\" ? affixEffect(mods, \"parry\") : NONE;", "return affixEffect(mods, \"parry\");"]] },
+  { id: "2b-P2-04a", what: "同じ銘の別の品へ替えたとき、前の品が作った一時の状態を残す（engine）", run: ITEM, expect: /❌ G11 見切りの の防具を同じ銘の別の品へ替えると/, edits: [[G, "return slot !== replaced && !!key && !!AFFIX_EFFECTS.get(key)?.on[trigger]?.[name];", "return !!key && !!AFFIX_EFFECTS.get(key)?.on[trigger]?.[name];"]] },
+  { id: "2b-P2-04d", what: "装備を替えたあと、入れ替わった枠を engine へ伝えない（静的な照合）", run: DROP, expect: /❌ G10 engine の銘の関数を呼ぶ箇所が表と違う/, edits: [[M, "onGearChanged({ counterTurns, nimbleStep, lungeCritTurns }, curMods(), replaced);", "onGearChanged({ counterTurns, nimbleStep, lungeCritTurns }, curMods(), null);"]] },
   // ---------- G8 知らない銘で例外を出さない ----------
   { id: "G8-d", what: "銘の挙動の表の引き当てに、非 null の決めつけを入れる（品の検査）", run: ITEM, expect: /❌ G8 例外を出さない/, edits: [[G, "return AFFIX_EFFECTS.get(it.affix)?.slot === slot ? it.affix : null;", "return AFFIX_EFFECTS.get(it.affix)!.slot === slot ? it.affix : null;"]] },
   { id: "G8-e", what: "銘の挙動の表の引き当てに、非 null の決めつけを入れる（セーブの検査）", run: SAVE, expect: /G8 s\d+: .*throw/, edits: [[G, "return AFFIX_EFFECTS.get(it.affix)?.slot === slot ? it.affix : null;", "return AFFIX_EFFECTS.get(it.affix)!.slot === slot ? it.affix : null;"]] },
@@ -104,10 +110,16 @@ const MUTS: Mut[] = [
   { id: "G12-j", what: "相棒が倒しても「近接で倒した」にする", run: E2A, expect: /❌ 飢えた［隣］相棒で倒しても戻らない/, edits: [[M, "downOrKill(cr.hit); }", "{ const dead = cr.hit; inMelee(() => downOrKill(dead)); } }"]] },
   { id: "G12-k", what: "毒で倒しても「近接で倒した」にする", run: E2A, expect: /❌ 飢えた［隣］毒で倒しても戻らない/, edits: [[M, "if (m.hp <= 0) downOrKill(m, `腐喰が${m.kind.name}を朽ち果てさせた。`);", "if (m.hp <= 0) inMelee(() => downOrKill(m, `腐喰が${m.kind.name}を朽ち果てさせた。`));"]] },
   { id: "G12-l", what: "影が引き受けた一撃（傷0）でも「傷を受けた」にする", run: E2A, expect: /❌ 聖別の［隣］影が引き受けた一撃では引かない/, edits: [[M, "  if (dmg > 0) {\n    const fx = affixEffect(mods, \"hurt\");", "  {\n    const fx = affixEffect(mods, \"hurt\");"]] },
-  { id: "G12-m", what: "溜めの大技でも受け流せるようにする", run: E2A, expect: /❌ (溜めの大技は受け流せない|返しの［隣］溜めの大技では返さない)/, edits: [[M, "      let guarded = false;\n      if (guardArmed && h.effect !== \"heavy\" && ", "      let guarded = false;\n      if (guardArmed && "]] },
-  { id: "G11-g", what: "装備を外しても、一時の状態を落とさない（画面）", run: E2A, expect: /❌ G11 見切りの：好機3手の間に防具を外すと、残り2手/, edits: [[M, "const it = unequipItem(world, slot); gearChanged(); return it; }", "const it = unequipItem(world, slot); return it; }"]] },
+  { id: "G12-m", what: "溜めの大技でも受け流せるようにする", run: E2A, expect: /❌ (溜めの大技は受け流せない|返しの［隣］溜めの大技では返さない)/, edits: [[M, "突進には効かない）\n      if (guardArmed && h.effect !== \"heavy\" && ", "突進には効かない）\n      if (guardArmed && "]] },
+  { id: "G11-g", what: "装備を外しても、一時の状態を落とさない（画面）", run: E2A, expect: /❌ G11 見切りの：好機3手の間に防具を外すと、残り2手/, edits: [[M, "const it = unequipItem(world, slot); gearChanged(it ? slot : null); return it; }", "const it = unequipItem(world, slot); return it; }"]] },
   { id: "G11-h", what: "街の防衛戦でも効かせる（画面が場面を潜行と伝える）", run: E2A, expect: /❌ G11 防衛戦では、装備していても効いている銘は無い/, edits: [[M, 'const scene: GearScene = mode === "dive" ? "dive" : mode === "raid" ? "raid" : "town";', 'const scene: GearScene = mode === "town" ? "town" : "dive";']] },
   { id: "G11-i", what: "荷物の品も読む（画面）", run: E2A, expect: /❌ G11 荷物に銘つきの品があっても、効いている銘は無い/, edits: [[M, "return gearMods(world.current?.equipment, scene);", "return gearMods({ weapon: world.current?.gearBag?.find((x) => x.slot === \"weapon\" && x.affix) ?? world.current?.equipment.weapon, armor: world.current?.gearBag?.find((x) => x.slot === \"armor\" && x.affix) ?? world.current?.equipment.armor }, scene);"]] },
+  { id: "2b-P2-01c", what: "遠隔の攻撃だけを見切っても、見切りの発動源を渡す（画面）", run: E2A, expect: /❌ P2-01 見切りの［隣］遠隔の攻撃だけを見切った好機は2手/, edits: [[M, "counterWindow(curMods(), res.dodgedMelee ? \"dodge\" : \"ranged_dodge\")", "counterWindow(curMods(), \"dodge\")"]] },
+  { id: "2b-P2-02a", what: "受け流したあと時滑で逸れたとき、返しの一太刀を出さない", run: E2A, expect: /❌ P2-02 返しの：受け流したあと時滑で無傷になっても/, edits: [[M, "        hurtAffix(ch, h.monster, 0, parried); // 受け流しは成立している＝無傷でも、返しの一太刀は出る（傷が条件の銘は出ない）\n", ""]] },
+  { id: "2b-P2-02b", what: "無傷でも、傷が条件の銘を出す", run: E2A, expect: /❌ (P2-02 時滑で無傷なら、傷が条件の銘|P2-02 影が引き受けて無傷なら、棘の|聖別の［隣］影が引き受けた一撃では引かない)/, edits: [[M, "  if (dmg > 0) {\n    const fx = affixEffect(mods, \"hurt\");", "  if (dmg >= 0) {\n    const fx = affixEffect(mods, \"hurt\");"]] },
+  { id: "2b-P2-03b", what: "突進を受け流した一撃を、通常の近接として伝える（画面）", run: E2A, expect: /❌ P2-03 (返しの|受けの)［隣］突進/, edits: [[M, "parried = h.effect === \"charge\" ? \"charge\" : \"plain\";", "parried = \"plain\";"]] },
+  { id: "2b-P2-04b", what: "同じ銘の別の品へ替えても、入れ替わった枠を伝えない（画面）", run: E2A, expect: /❌ P2-04 見切りの：同じ銘の別の防具へ直接替えると、残り2手/, edits: [[M, "gearChanged(r.ok && before !== item ? item.slot : null);", "gearChanged(null);"]] },
+  { id: "2b-P2-04c", what: "装備できなかったときも、枠が入れ替わったと伝える（画面）", run: E2A, expect: /❌ P2-04 装備できなかったときは、延びた好機はそのまま/, edits: [[M, "gearChanged(r.ok && before !== item ? item.slot : null);", "gearChanged(item.slot);"]] },
   { id: "G12-h", what: "追いの一歩を待たずに、敵を動かす", run: E2A, expect: /❌ 追いの：倒すと、敵が動く前に入力を待つ/, edits: [[M, "if (chaseEarned) { chaseEarned = false; if (!hasted && hp > 0) await chaseStepPrompt(); }", "if (chaseEarned) { chaseEarned = false; }"]] },
 ];
 

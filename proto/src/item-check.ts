@@ -15,8 +15,9 @@ import {
 } from "./items.ts";
 import {
   AFFIX_AMOUNT_NAMES, GEAR_TRIGGERS, COUNTER_WINDOW, affixDesc, affixEffect, affixEffectRows, counterWindow, effectAffixKeys, gearMods, lungeCritGrant, meleeAffix,
-  nimbleCooldown, nimbleGrant, onGearChanged, parryDivisor, type AffixAmounts, type GearMods, type GearTrigger,
+  nimbleCooldown, nimbleGrant, onGearChanged, parryAffix, parryDivisor, type AffixAmounts, type GearMods, type GearTrigger,
 } from "./gear-effects.ts";
+import { MONSTER_KINDS, resolveMonsters, type Floor, type Monster } from "./dungeon.ts";
 import { rollBossGear, rollChest, rollKillGear } from "./loot.ts";
 import { makeRng } from "./rng.ts";
 import { BASE_STATS, RELIC_VIGOR_HP, meleeDmg, maxHp, armorReduce, effectiveReason, equipExposure, xpMul } from "./progression.ts";
@@ -335,13 +336,16 @@ const NO_GEAR: GearMods = gearMods({ weapon: null, armor: null }, "dive");
     // 反撃の好機と受け流し：見切り×「見切りの」だけ3手、受け流し×「受けの」だけ3分の1
     ok(counterWindow(mods, "dodge") === (a.key === "foresee" ? 3 : 2), `G10 見切りの好機は「見切りの」だけ3手: ${a.name}`, `${counterWindow(mods, "dodge")}`);
     ok(counterWindow(mods, "parry") === 2, `G12 受け流しの好機は、どの銘でも2手: ${a.name}`, `${counterWindow(mods, "parry")}`);
-    ok(parryDivisor(mods) === (a.key === "guard" ? 3 : 2), `G10 受け流しの傷は「受けの」だけ3分の1: ${a.name}`, `${parryDivisor(mods)}`);
+    ok(counterWindow(mods, "ranged_dodge") === 2, `G12 遠隔の攻撃だけを見切った好機は、どの銘でも2手: ${a.name}`, `${counterWindow(mods, "ranged_dodge")}`);
+    ok(parryDivisor(mods, "plain") === (a.key === "guard" ? 3 : 2), `G10 受け流しの傷は「受けの」だけ3分の1: ${a.name}`, `${parryDivisor(mods, "plain")}`);
+    ok(parryDivisor(mods, "charge") === 2 && Object.keys(parryAffix(mods, "charge")).length === 0, `G12 突進を受け流したときは、どの銘でも半分・返しなし: ${a.name}`, JSON.stringify(parryAffix(mods, "charge")));
+    ok(same(parryAffix(mods, "plain"), affixEffect(mods, "parry")), `G10 通常の近接を受け流したときの量は、表の「受け流しが成功した」と同じ: ${a.name}`);
     ok(lungeCritGrant(mods) === (a.key === "lunge" ? 3 : 0), `G10 貫いたあとの会心は「踏みの」だけ（2手＋その手番の減算ぶん1）: ${a.name}`, `${lungeCritGrant(mods)}`);
     ok(nimbleGrant(mods, 0) === (a.key === "nimble") && !nimbleGrant(mods, 1), `G10 ただの1歩は「身軽な」だけ・効かない間は付かない: ${a.name}`);
     ok(nimbleCooldown(mods) === (a.key === "nimble" ? 4 : 0), `G10 身軽なの効かない間は4手: ${a.name}`);
     ok(affixDesc(a.key).length > 0 && itemPower(it).includes(affixDesc(a.key)), `銘の挙動の一行が、鑑定済みの品の説明に出る: ${a.name}`, itemPower(it));
   }
-  ok(COUNTER_WINDOW === 2 && counterWindow(NO_GEAR, "dodge") === 2 && counterWindow(NO_GEAR, "parry") === 2 && parryDivisor(NO_GEAR) === 2, "銘なしは、好機2手・受け流し半分");
+  ok(COUNTER_WINDOW === 2 && counterWindow(NO_GEAR, "dodge") === 2 && counterWindow(NO_GEAR, "ranged_dodge") === 2 && counterWindow(NO_GEAR, "parry") === 2 && parryDivisor(NO_GEAR, "plain") === 2 && parryDivisor(NO_GEAR, "charge") === 2, "銘なしは、好機2手・受け流し半分");
   for (const t of GEAR_TRIGGERS) ok(Object.keys(affixEffect(NO_GEAR, t)).length === 0, `銘なしは「${t}」で何も返さない`);
 
   // 近接が当たった：条件の判定は engine（半分以下・無傷・主か関所）
@@ -368,7 +372,7 @@ console.log("== G11 銘は、潜行中に装備している間だけ効く ==");
     for (const scene of ["raid", "town"] as const) {
       const mods = gearMods(wearing(it), scene);
       ok(mods.weapon === null && mods.armor === null && GEAR_TRIGGERS.every((t) => Object.keys(affixEffect(mods, t)).length === 0), `G11 ${scene} では効かない: ${a.name}`);
-      ok(counterWindow(mods, "dodge") === 2 && parryDivisor(mods) === 2 && lungeCritGrant(mods) === 0 && !nimbleGrant(mods, 0), `G11 ${scene} では好機2手・受け流し半分: ${a.name}`);
+      ok(counterWindow(mods, "dodge") === 2 && parryDivisor(mods, "plain") === 2 && lungeCritGrant(mods) === 0 && !nimbleGrant(mods, 0), `G11 ${scene} では好機2手・受け流し半分: ${a.name}`);
     }
     // 荷物の品は読まない：gearMods が受け取るのは装備の枠だけ。荷物に入れただけの人物では、素。
     const ch = { equipment: { weapon: null, armor: null, relic: null, bag: null }, gearBag: [it] } as unknown as Character;
@@ -382,16 +386,43 @@ console.log("== G11 銘は、潜行中に装備している間だけ効く ==");
     ok(same(gearMods(wearing({ ...it, unidentified: true }), "dive"), { weapon: null, armor: null }), `G11 未鑑定の品は効かない: ${a.name}`);
   }
   function e2(it: Item, slot: "weapon" | "armor"): Item | null { return it.slot === slot ? null : it; } // その枠の品でなければ、そのまま入れる
-  // 装備を替えたあと：外した銘が作った一時の状態が消える・切り詰められる
+  // 装備を替えたあと：外した銘が作った一時の状態が消える・切り詰められる。第3引数＝中の品が入れ替わった枠（替わっていなければ null）
   const temp = { counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 };
-  ok(same(onGearChanged(temp, NO_GEAR), { counterTurns: 2, nimbleStep: false, lungeCritTurns: 0 }), "G11 全部外すと、好機は2手へ・ただの1歩と貫いたあとの会心は消える");
-  ok(same(onGearChanged(temp, gearMods(wearing(affixed("foresee")), "dive")), { counterTurns: 3, nimbleStep: false, lungeCritTurns: 0 }), "G11 見切りの を着たままなら、延びた好機は残る");
-  ok(same(onGearChanged(temp, gearMods(wearing(affixed("nimble")), "dive")), { counterTurns: 2, nimbleStep: true, lungeCritTurns: 0 }), "G11 身軽な を着たままなら、ただの1歩は残る");
-  ok(same(onGearChanged(temp, gearMods(wearing(affixed("lunge")), "dive")), { counterTurns: 2, nimbleStep: false, lungeCritTurns: 2 }), "G11 踏みの を持ったままなら、貫いたあとの会心は残る");
-  ok(same(onGearChanged(temp, gearMods(wearing(affixed("foresee")), "raid")), { counterTurns: 2, nimbleStep: false, lungeCritTurns: 0 }), "G11 防衛戦では、着ていても落とす");
-  ok(onGearChanged({ counterTurns: 1, nimbleStep: false, lungeCritTurns: 0 }, NO_GEAR).counterTurns === 1 && onGearChanged({ counterTurns: 0, nimbleStep: false, lungeCritTurns: 0 }, NO_GEAR).counterTurns === 0, "G11 素の長さ以下の好機は、そのまま（増やさない）");
+  const dropped = { counterTurns: 2, nimbleStep: false, lungeCritTurns: 0 };
+  const on = (key: string) => gearMods(wearing(affixed(key)), "dive");
+  ok(same(onGearChanged(temp, NO_GEAR, null), dropped), "G11 全部外すと、好機は2手へ・ただの1歩と貫いたあとの会心は消える");
+  ok(same(onGearChanged(temp, on("foresee"), null), { ...dropped, counterTurns: 3 }), "G11 見切りの を着たままなら、延びた好機は残る");
+  ok(same(onGearChanged(temp, on("nimble"), null), { ...dropped, nimbleStep: true }), "G11 身軽な を着たままなら、ただの1歩は残る");
+  ok(same(onGearChanged(temp, on("lunge"), null), { ...dropped, lungeCritTurns: 2 }), "G11 踏みの を持ったままなら、貫いたあとの会心は残る");
+  ok(same(onGearChanged(temp, gearMods(wearing(affixed("foresee")), "raid"), null), dropped), "G11 防衛戦では、着ていても落とす");
+  ok(onGearChanged({ counterTurns: 1, nimbleStep: false, lungeCritTurns: 0 }, NO_GEAR, null).counterTurns === 1 && onGearChanged({ counterTurns: 0, nimbleStep: false, lungeCritTurns: 0 }, NO_GEAR, null).counterTurns === 0, "G11 素の長さ以下の好機は、そのまま（増やさない）");
   for (const a of AFFIXES) if (!["foresee", "nimble", "lunge"].includes(a.key))
-    ok(same(onGearChanged(temp, gearMods(wearing(affixed(a.key)), "dive")), { counterTurns: 2, nimbleStep: false, lungeCritTurns: 0 }), `G11 ほかの銘は、一時の状態を残さない: ${a.name}`);
+    ok(same(onGearChanged(temp, on(a.key), null), dropped), `G11 ほかの銘は、一時の状態を残さない: ${a.name}`);
+  // 同じ銘の別の品へ直接替えた：一時の状態は、それを作った品のもの＝入れ替わった枠の銘が作った状態は、新しい品が同じ銘でも消える
+  ok(same(onGearChanged(temp, on("foresee"), "armor"), dropped), "G11 見切りの の防具を同じ銘の別の品へ替えると、延びた好機は2手へ");
+  ok(same(onGearChanged(temp, on("nimble"), "armor"), dropped), "G11 身軽な の防具を同じ銘の別の品へ替えると、ただの1歩は消える");
+  ok(same(onGearChanged(temp, on("lunge"), "weapon"), dropped), "G11 踏みの の武器を同じ銘の別の品へ替えると、貫いたあとの会心は消える");
+  // ほかの枠を替えただけなら、残る
+  ok(same(onGearChanged(temp, on("foresee"), "weapon"), { ...dropped, counterTurns: 3 }), "G11 武器を替えただけなら、見切りの の延びた好機は残る");
+  ok(same(onGearChanged(temp, on("nimble"), "weapon"), { ...dropped, nimbleStep: true }), "G11 武器を替えただけなら、身軽な のただの1歩は残る");
+  ok(same(onGearChanged(temp, on("lunge"), "armor"), { ...dropped, lungeCritTurns: 2 }), "G11 防具を替えただけなら、踏みの の貫いたあとの会心は残る");
+  for (const sl of ["relic", "bag"] as const) for (const k of ["foresee", "nimble", "lunge"])
+    ok(same(onGearChanged(temp, on(k), sl), onGearChanged(temp, on(k), null)), `G11 秘宝・袋の枠を替えても、銘が作った一時の状態は変わらない: ${k}/${sl}`);
+  const both = gearMods({ weapon: affixed("lunge"), armor: affixed("foresee") }, "dive");
+  ok(same(onGearChanged(temp, both, "armor"), { ...dropped, lungeCritTurns: 2 }) && same(onGearChanged(temp, both, "weapon"), { ...dropped, counterTurns: 3 }), "G11 武器と防具の両方に銘があるとき、入れ替わった枠のぶんだけ消える");
+  // 見切った攻撃の種類（engine）：遠隔の狙撃だけを見切ったときは「近接を見切った」に数えない。射手が隣で噛む一撃（遠隔の印なし）は近接
+  {
+    const foe = (ranged: boolean): Monster => ({ id: ranged ? "r" : "m", kind: MONSTER_KINDS[0], hp: 5, x: 0, y: 0, awake: true,
+      intent: ranged ? { type: "attack", x: 9, y: 9, ranged: true } : { type: "attack", x: 9, y: 9 } }) as Monster;
+    const run = (...ms: Monster[]) => resolveMonsters({ monsters: ms } as unknown as Floor, { x: 1, y: 1 });
+    const far = run(foe(true)), close = run(foe(false)), mixed = run(foe(true), foe(false)), none = run();
+    ok(far.dodges.length === 1 && far.dodgedMelee === false, "G12 遠隔の攻撃だけを見切った: 近接の見切りに数えない");
+    ok(close.dodges.length === 1 && close.dodgedMelee === true, "G12 近接を見切った: 近接の見切りに数える");
+    ok(mixed.dodges.length === 2 && mixed.dodgedMelee === true, "G12 遠隔と近接を同時に見切った: 近接の見切りに数える");
+    ok(none.dodges.length === 0 && none.dodgedMelee === false, "G12 何も見切っていない: 近接の見切りに数えない");
+    const bite = { ...foe(false), kind: MONSTER_KINDS.find((k) => k.ability === "ranged")! } as Monster; // 射手が隣で噛む一撃
+    ok(run(bite).dodgedMelee === true, "G12 射手の通常の近接を見切った: 近接の見切りに数える");
+  }
 }
 
 console.log("== G8 知らない銘のキー・知らない基でも例外を出さない ==");
@@ -412,7 +443,7 @@ console.log("== G8 知らない銘のキー・知らない基でも例外を出�
         const mods = gearMods({ weapon: it, armor: it }, scene);
         ok(mods.weapon === null && mods.armor === null, `G8 知らない銘・枠の合わない銘は効かない: ${it.id}`);
         for (const t of GEAR_TRIGGERS) affixEffect(mods, t);
-        counterWindow(mods, "dodge"); parryDivisor(mods); onGearChanged({ counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 }, mods);
+        counterWindow(mods, "dodge"); counterWindow(mods, "ranged_dodge"); parryDivisor(mods, "plain"); parryAffix(mods, "charge"); onGearChanged({ counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 }, mods, "armor");
         meleeAffix(mods, { targetHp: 1, targetMaxHp: 1, selfHp: 1, selfMaxHp: 1, boss: undefined });
       }
       ok(affixDesc("sharp") === "" && affixDesc(null) === "" && affixDesc(undefined) === "", "G8 知らない銘の説明は空");

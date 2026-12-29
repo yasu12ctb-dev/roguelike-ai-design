@@ -193,9 +193,9 @@ console.log(`  レガシー keepsake done (${CHECKS} checks, ${FAIL} fail)`);
           const mods = gearMods({ weapon: it, armor: it }, scene);
           for (const key of [mods.weapon, mods.armor]) ok(key === null || (scene === "dive" && effectAffixKeys().includes(key)), `${tag}: ${it.id} の、表に無い銘が効いた（${key}）`);
           for (const t of GEAR_TRIGGERS) affixEffect(mods, t);
-          ok(fin(counterWindow(mods, "dodge")) && fin(counterWindow(mods, "parry")) && fin(parryDivisor(mods)), `${tag}: ${it.id} の好機の長さ・受け流しの割る数が数でない`);
+          ok(fin(counterWindow(mods, "dodge")) && fin(counterWindow(mods, "ranged_dodge")) && fin(counterWindow(mods, "parry")) && fin(parryDivisor(mods, "plain")) && fin(parryDivisor(mods, "charge")), `${tag}: ${it.id} の好機の長さ・受け流しの割る数が数でない`);
           meleeAffix(mods, { targetHp: 1, targetMaxHp: 1, selfHp: 1, selfMaxHp: 1, boss: undefined });
-          onGearChanged({ counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 }, mods);
+          for (const sl of [null, "weapon", "armor", "relic", "bag"] as const) onGearChanged({ counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 }, mods, sl);
         }
       } catch (e: any) { bad(`${tag}: ${it.id} で throw: ${e.message}`); }
     }
