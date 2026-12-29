@@ -39,7 +39,7 @@ export const armorReduce = (ch: Character) =>
 export const effectiveReason = (ch: Character) => ch.stats.reason + (ch.equipment?.relic?.relic === "reason" ? 1 : 0);
 /** 撃破XP倍率（遺物「貪欲」で1.5倍） */
 export const xpMul = (ch: Character) => (ch.equipment?.relic?.relic === "greed" ? 1.5 : 1);
-/** 装備中アイテムの毎ターン深蝕（異物の副作用の合計） */
+/** 装備中の品（武器・防具・遺物の3枠）の深蝕の数字の合計。課すのは下り階段を降りるとき（web/main.ts stairsPrompt）。 */
 export const equipExposure = (ch: Character) =>
   [ch.equipment?.weapon, ch.equipment?.armor, ch.equipment?.relic].reduce((s, it) => s + (it?.exposurePerTurn ?? 0), 0);
 /** 深蝕の染み込み係数＝心×遺物（heart2・遺物無 で 1.0。高いほど深蝕が遅くなる・下限0.3） */

@@ -2,6 +2,8 @@
 //   G1 銘は数字を足さない／G2 遺物・鞄・秘宝に銘も強化も付かない／G3 落ちる武器と防具は必ず銘か強化を持つ／
 //   G4 未鑑定は銘つきだけ／G5 未鑑定は装備できない／G6 未鑑定の品から分かるのは見えている部分だけ／
 //   G7 （基・銘・強化）から作り直すと一致・打ち直しが印を保つ／G8 知らない銘・基で例外を出さない。G9 は golden と determinism。
+//   段階2の 2b：G10 銘の効き目は engine の1つの表から出る／G11 銘は潜行中に装備している間だけ効く（荷物・防衛戦では素。外すと一時の状態が消える）／
+//   G12 の engine の分（発動源を取り違えると量が出ない）。画面側の分は tools/e2e-affix.mjs。
 //   名品（unique）の組の G6・G13 以降は、名品の表が入る 2c で足す。
 // 実行：node --experimental-strip-types src/item-check.ts
 import { equipItem, identifyOwned, unequipItem } from "./armory.ts";
@@ -11,9 +13,14 @@ import {
   visibleShort, visibleValue, weaponClassEntryDepth, oddmentsPrice, oddmentsTier, sellPrice,
   MERCHANT_SELL_MUL, SMITH_SELL_MUL, UNIDENTIFIED_VALUE_MUL,
 } from "./items.ts";
+import {
+  AFFIX_AMOUNT_NAMES, GEAR_TRIGGERS, COUNTER_WINDOW, affixDesc, affixEffect, affixEffectRows, counterWindow, effectAffixKeys, gearMods, lungeCritGrant, meleeAffix,
+  nimbleCooldown, nimbleGrant, onGearChanged, parryAffix, parryDivisor, type AffixAmounts, type GearMods, type GearTrigger,
+} from "./gear-effects.ts";
+import { MONSTER_KINDS, resolveMonsters, type Floor, type Monster } from "./dungeon.ts";
 import { rollBossGear, rollChest, rollKillGear } from "./loot.ts";
 import { makeRng } from "./rng.ts";
-import { BASE_STATS, RELIC_VIGOR_HP, meleeDmg, maxHp, armorReduce, effectiveReason, xpMul } from "./progression.ts";
+import { BASE_STATS, RELIC_VIGOR_HP, meleeDmg, maxHp, armorReduce, effectiveReason, equipExposure, xpMul } from "./progression.ts";
 import type { Character, Item, World } from "./types.ts";
 
 let pass = 0, fail = 0;
@@ -106,7 +113,7 @@ console.log("== G3・G4・G2・G7 抽選（深度1〜50 × 通常/主 × 2万回
     } else ok(!it.affix && !it.enchant, "G2 落ちる遺物と鞄は、銘も強化も持たない", `${where}: ${it.name}`);
     ok(!it.unidentified || !!it.affix || !!it.unique, "G4 未鑑定の品は、銘つきか名品だけ", `${where}: ${it.name}`);
     ok(!it.affix || !!it.unidentified, "G4 抽選から出る銘つきの品は未鑑定", `${where}: ${it.name}`);
-    // 銘の名前が基の名前に含まれる組（基「受けの鎧」と銘「受けの」。基の改名は 2b＝§10 の案 E）があるので、名前は形そのものと照合する。
+    // 銘の名前が基の名前に含まれる組が出ても崩れないように、名前は形そのものと照合する（基「受けの鎧」は 2b で「堅守の鎧」へ改名した＝§10 の案 E）。
     if (it.unidentified) ok(it.name === `何かを帯びた${it.baseName}${it.enchant ? `+${it.enchant}` : ""}`, "G6 未鑑定の品の name は、基と強化だけ", `${where}: ${it.name}`);
     const again = forgeItem(it.baseName, it.affix ?? null, it.enchant ?? 0);
     ok(!!again && sig(again) === sig(it), "G7 （基・銘・強化）から作り直すと一致", `${where}: ${it.name}`);
@@ -173,7 +180,7 @@ console.log("== 店の品揃え（§10 の案 H） ==");
 
 console.log("== 転売で得をしない（奇物堂で買う → 武具屋・行商人で売る。鑑定してから売っても） ==");
 {
-  // 棚の段階ごとに、本物の棚の抽選を2万回。値段は一律なので、見えている部分の評価がいちばん高い品でも、
+  // 人物の Lv ごとに、本物の棚の抽選（Lv1〜3 は2万回・Lv4 以降は4千回）。値段は一律なので、見えている部分の評価がいちばん高い品でも、
   // 売った額（鑑定するなら鑑定料も足した元手に対して）が払った額を超えてはならない。超えると、棚を開き直して金貨を増やせる。
   let worstNow = -Infinity, worstKnown = -Infinity, seen = 0;
   for (let level = 1; level <= 60; level++) {
@@ -265,6 +272,159 @@ console.log("== G7 打ち直し（enchantUp）が、銘・名品・来歴・刻�
   ok(enchantUp(forgeItem("静心の護符", null, 0)!) === null && enchantUp(forgeItem("革袋", null, 0)!) === null, "遺物と鞄は打ち直せない");
 }
 
+console.log("== 段階2b：基の整理（§10 の案 E） ==");
+{
+  const names = new Set(baseList().map((b) => b.name));
+  for (const gone of ["萎えの槍", "棘鎧", "清めの鎧", "受けの鎧"]) ok(!names.has(gone), `銘と重なる基は表に無い: ${gone}`);
+  ok(names.has("堅守の鎧") && forgeItem("堅守の鎧", null, 0)?.proc === "block", "「受けの鎧」は「堅守の鎧」に改名した（働きは同じ）");
+  // 銘が付く基（武器・防具）の名前が銘の名前から始まると、「受けの受けの鎧」のような品名になる。銘の付かない遺物（棘の護符）は対象外。
+  for (const b of baseList()) if (affixKeysFor(b.name).length) ok(!AFFIXES.some((a) => b.name.startsWith(a.name)), `銘が付く基の名前が、銘の名前から始まらない: ${b.name}`);
+}
+
+console.log("== G10 銘の効き目は engine の1つの表から出る（23種 × 発動源9つ） ==");
+// 期待値は §9.3 の表と §9.3.1 の発動源の表を、ここへ書き写したもの（engine の表と別に持つ＝表を書き換えると落ちる）。
+const EXPECT: Record<string, { slot: "weapon" | "armor"; on: GearTrigger; amounts: AffixAmounts }> = {
+  push:     { slot: "weapon", on: "melee_crit",    amounts: { pushCells: 2 } },
+  hunt:     { slot: "weapon", on: "melee_hit",     amounts: { huntMul: 1.25, huntBelow: 0.5 } },
+  grit:     { slot: "weapon", on: "melee_hit",     amounts: { gritMul: 1.25, gritBelow: 0.5 } },
+  flank:    { slot: "weapon", on: "melee_hit",     amounts: { flankMul: 1.35 } },
+  firstcut: { slot: "weapon", on: "melee_hit",     amounts: { freshCrit: true } },
+  chase:    { slot: "weapon", on: "melee_kill",    amounts: { chaseStep: true } },
+  riposte:  { slot: "weapon", on: "parry",         amounts: { riposteMul: 1 } },
+  close:    { slot: "weapon", on: "passive",       amounts: { closeSpearMul: 0.75, closeSweepMul: 0.5 } },
+  quell:    { slot: "weapon", on: "melee_hit",     amounts: { lordMul: 1.25 } },
+  break:    { slot: "weapon", on: "melee_crit",    amounts: { staggerTurns: 1 } },
+  lunge:    { slot: "weapon", on: "lunge_through", amounts: { lungeCritFor: 2 } },
+  exorcise: { slot: "weapon", on: "melee_kill",    amounts: { killCleanse: 0.01 } },
+  hungry:   { slot: "weapon", on: "melee_kill",    amounts: { killHealFrac: 0.04 } },
+  clear:    { slot: "weapon", on: "passive",       amounts: { spellCostMul: 0.9 } },
+  cursing:  { slot: "weapon", on: "melee_hit",     amounts: { weakTurns: 3 } },
+  hellfire: { slot: "weapon", on: "melee_crit",    amounts: { splashFrac: 0.5 } },
+  thorn:    { slot: "armor",  on: "melee_hurt",    amounts: { thornFrac: 0.4 } },
+  guard:    { slot: "armor",  on: "parry",         amounts: { parryDiv: 3 } },
+  nimble:   { slot: "armor",  on: "hurt",          amounts: { nimbleFree: true, nimbleRest: 4 } },
+  foresee:  { slot: "armor",  on: "dodge",         amounts: { dodgeWindow: 3 } },
+  serene:   { slot: "armor",  on: "passive",       amounts: { exposureMul: 0.9 } },
+  consecr:  { slot: "armor",  on: "hurt",          amounts: { hurtCleanse: 0.06 } },
+  devour:   { slot: "armor",  on: "melee_hurt",    amounts: { leechFrac: 0.3 } },
+};
+const same = (a: unknown, b: unknown) => JSON.stringify(Object.entries(a as object).sort()) === JSON.stringify(Object.entries(b as object).sort());
+/** その銘の付いた品（鑑定済み）。付けられる最初の基で作る。 */
+const affixed = (key: string): Item => {
+  const b = baseList().find((x) => !x.exclusive && !x.granted && affixKeysFor(x.name).includes(key));
+  return forgeItem(b!.name, key, 0)!;
+};
+const wearing = (it: Item | null, other: Item | null = null) => ({ weapon: it?.slot === "weapon" ? it : other?.slot === "weapon" ? other : null, armor: it?.slot === "armor" ? it : other?.slot === "armor" ? other : null });
+const NO_GEAR: GearMods = gearMods({ weapon: null, armor: null }, "dive");
+{
+  ok(same(new Set(effectAffixKeys()), new Set(AFFIXES.map((a) => a.key))) && effectAffixKeys().length === AFFIXES.length && effectAffixKeys().every((k) => AFFIXES.some((a) => a.key === k)),
+    "挙動の表のキーと、銘の表のキーが1対1", effectAffixKeys().filter((k) => !AFFIXES.some((a) => a.key === k)).join(","));
+  ok(Object.keys(EXPECT).length === 23 && AFFIXES.every((a) => !!EXPECT[a.key]), "期待値の表が23種を覆う");
+  ok(affixEffectRows().length === Object.values(EXPECT).reduce((n, e) => n + Object.keys(e.amounts).length, 0), "挙動の表に、期待値に無い量が1つも無い", `${affixEffectRows().length}`);
+  const usedNames = new Set(Object.values(EXPECT).flatMap((e) => Object.keys(e.amounts)));
+  ok(same(usedNames, new Set(AFFIX_AMOUNT_NAMES)) && usedNames.size === AFFIX_AMOUNT_NAMES.length && AFFIX_AMOUNT_NAMES.every((n) => usedNames.has(n)), "量の名前の一覧と、表で使う名前が一致する", AFFIX_AMOUNT_NAMES.filter((n) => !usedNames.has(n)).join(","));
+  for (const a of AFFIXES) {
+    const e = EXPECT[a.key], it = affixed(a.key);
+    ok(a.slots[0] === e.slot && it.slot === e.slot, `銘の枠が期待どおり: ${a.name}`);
+    const mods = gearMods(wearing(it), "dive");
+    ok((e.slot === "weapon" ? mods.weapon : mods.armor) === a.key, `装備していれば効く: ${a.name}`);
+    for (const t of GEAR_TRIGGERS) {
+      const got = affixEffect(mods, t);
+      if (t === e.on) ok(same(got, e.amounts), `G10 ${a.name} は「${t}」で、表の量を返す`, JSON.stringify(got));
+      else ok(Object.keys(got).length === 0, `G12 ${a.name} は「${t}」では何も返さない（隣の発動源）`, JSON.stringify(got));
+    }
+    // 反撃の好機と受け流し：見切り×「見切りの」だけ3手、受け流し×「受けの」だけ3分の1
+    ok(counterWindow(mods, "dodge") === (a.key === "foresee" ? 3 : 2), `G10 見切りの好機は「見切りの」だけ3手: ${a.name}`, `${counterWindow(mods, "dodge")}`);
+    ok(counterWindow(mods, "parry") === 2, `G12 受け流しの好機は、どの銘でも2手: ${a.name}`, `${counterWindow(mods, "parry")}`);
+    ok(counterWindow(mods, "ranged_dodge") === 2, `G12 遠隔の攻撃だけを見切った好機は、どの銘でも2手: ${a.name}`, `${counterWindow(mods, "ranged_dodge")}`);
+    ok(parryDivisor(mods, "plain") === (a.key === "guard" ? 3 : 2), `G10 受け流しの傷は「受けの」だけ3分の1: ${a.name}`, `${parryDivisor(mods, "plain")}`);
+    ok(parryDivisor(mods, "charge") === 2 && Object.keys(parryAffix(mods, "charge")).length === 0, `G12 突進を受け流したときは、どの銘でも半分・返しなし: ${a.name}`, JSON.stringify(parryAffix(mods, "charge")));
+    ok(same(parryAffix(mods, "plain"), affixEffect(mods, "parry")), `G10 通常の近接を受け流したときの量は、表の「受け流しが成功した」と同じ: ${a.name}`);
+    ok(lungeCritGrant(mods) === (a.key === "lunge" ? 3 : 0), `G10 貫いたあとの会心は「踏みの」だけ（2手＋その手番の減算ぶん1）: ${a.name}`, `${lungeCritGrant(mods)}`);
+    ok(nimbleGrant(mods, 0) === (a.key === "nimble") && !nimbleGrant(mods, 1), `G10 ただの1歩は「身軽な」だけ・効かない間は付かない: ${a.name}`);
+    ok(nimbleCooldown(mods) === (a.key === "nimble" ? 4 : 0), `G10 身軽なの効かない間は4手: ${a.name}`);
+    ok(affixDesc(a.key).length > 0 && itemPower(it).includes(affixDesc(a.key)), `銘の挙動の一行が、鑑定済みの品の説明に出る: ${a.name}`, itemPower(it));
+  }
+  ok(COUNTER_WINDOW === 2 && counterWindow(NO_GEAR, "dodge") === 2 && counterWindow(NO_GEAR, "ranged_dodge") === 2 && counterWindow(NO_GEAR, "parry") === 2 && parryDivisor(NO_GEAR, "plain") === 2 && parryDivisor(NO_GEAR, "charge") === 2, "銘なしは、好機2手・受け流し半分");
+  for (const t of GEAR_TRIGGERS) ok(Object.keys(affixEffect(NO_GEAR, t)).length === 0, `銘なしは「${t}」で何も返さない`);
+
+  // 近接が当たった：条件の判定は engine（半分以下・無傷・主か関所）
+  const M = (key: string | null, ctx: Partial<Parameters<typeof meleeAffix>[1]> = {}) =>
+    meleeAffix(key ? gearMods(wearing(affixed(key)), "dive") : NO_GEAR, { targetHp: 30, targetMaxHp: 40, selfHp: 30, selfMaxHp: 40, boss: undefined, ...ctx });
+  ok(same(M(null), { mul: 1, flankMul: null, crit: false, weakTurns: 0 }), "銘なしの近接は素（倍率1・挟撃そのまま・会心なし・弱体なし）");
+  ok(M("hunt", { targetHp: 20 }).mul === 1.25 && M("hunt", { targetHp: 21 }).mul === 1 && M("hunt", { selfHp: 1 }).mul === 1, "狩りの：敵の体力が半分以下のときだけ ×1.25");
+  ok(M("grit", { selfHp: 20 }).mul === 1.25 && M("grit", { selfHp: 21 }).mul === 1 && M("grit", { targetHp: 1 }).mul === 1, "粘りの：自分の体力が半分以下のときだけ ×1.25");
+  ok(M("quell", { boss: "area" }).mul === 1.25 && M("quell", { boss: "gate" }).mul === 1.25 && M("quell", { boss: "elite" }).mul === 1 && M("quell").mul === 1, "鎮めの：主と関所の個体にだけ ×1.25");
+  ok(M("firstcut", { targetHp: 40 }).crit && !M("firstcut", { targetHp: 39 }).crit, "初太刀の：無傷の敵にだけ会心");
+  ok(M("flank").flankMul === 1.35 && M("hunt").flankMul === null, "挟みの：挟撃の倍率が 1.35");
+  ok(M("cursing").weakTurns === 3 && M("hunt").weakTurns === 0, "呪詛の：弱体3手");
+  for (const a of AFFIXES) if (!["hunt", "grit", "quell", "firstcut", "flank", "cursing"].includes(a.key))
+    ok(same(M(a.key, { targetHp: 40, selfHp: 1, boss: "area" }), { mul: 1, flankMul: null, crit: false, weakTurns: 0 }), `G12 ${a.name} は「近接が当たった」で何もしない`);
+  // 武器の銘と防具の銘は、同じ発動源でも両方効く
+  const both = gearMods(wearing(affixed("riposte"), affixed("guard")), "dive");
+  ok(same(affixEffect(both, "parry"), { riposteMul: 1, parryDiv: 3 }), "武器と防具の銘は、同じ発動源で両方効く（返しの＋受けの）");
+}
+
+console.log("== G11 銘は、潜行中に装備している間だけ効く ==");
+{
+  for (const a of AFFIXES) {
+    const it = affixed(a.key);
+    for (const scene of ["raid", "town"] as const) {
+      const mods = gearMods(wearing(it), scene);
+      ok(mods.weapon === null && mods.armor === null && GEAR_TRIGGERS.every((t) => Object.keys(affixEffect(mods, t)).length === 0), `G11 ${scene} では効かない: ${a.name}`);
+      ok(counterWindow(mods, "dodge") === 2 && parryDivisor(mods, "plain") === 2 && lungeCritGrant(mods) === 0 && !nimbleGrant(mods, 0), `G11 ${scene} では好機2手・受け流し半分: ${a.name}`);
+    }
+    // 荷物の品は読まない：gearMods が受け取るのは装備の枠だけ。荷物に入れただけの人物では、素。
+    const ch = { equipment: { weapon: null, armor: null, relic: null, bag: null }, gearBag: [it] } as unknown as Character;
+    ok(same(gearMods(ch.equipment, "dive"), { weapon: null, armor: null }), `G11 荷物の品は効かない: ${a.name}`);
+    // 蝕の銘の深蝕（§9.3.1 の「常時」）：装備している品のぶんだけ数える。荷物に入れただけでは 0（課すのは潜行の下り階段だけ＝tools/drop-budget.ts が呼び出し箇所を照合する）。
+    ok(equipExposure({ equipment: wearing(it) } as unknown as Character) === (it.exposurePerTurn ?? 0) && (a.klass !== "corrupt" || (it.exposurePerTurn ?? 0) > 0), `G11 蝕の銘の深蝕は、装備している品のぶん: ${a.name}`);
+    ok(equipExposure(ch) === 0, `G11 荷物の品の深蝕は数えない: ${a.name}`);
+    // 枠の合わない銘・未鑑定の品は効かない
+    const wrong = { weapon: e2(it, "weapon"), armor: e2(it, "armor") }; // 武器の銘の品を防具の枠へ、防具の銘の品を武器の枠へ
+    ok(same(gearMods(wrong, "dive"), { weapon: null, armor: null }), `G11 枠の合わない品は効かない: ${a.name}`);
+    ok(same(gearMods(wearing({ ...it, unidentified: true }), "dive"), { weapon: null, armor: null }), `G11 未鑑定の品は効かない: ${a.name}`);
+  }
+  function e2(it: Item, slot: "weapon" | "armor"): Item | null { return it.slot === slot ? null : it; } // その枠の品でなければ、そのまま入れる
+  // 装備を替えたあと：外した銘が作った一時の状態が消える・切り詰められる。第3引数＝中の品が入れ替わった枠（替わっていなければ null）
+  const temp = { counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 };
+  const dropped = { counterTurns: 2, nimbleStep: false, lungeCritTurns: 0 };
+  const on = (key: string) => gearMods(wearing(affixed(key)), "dive");
+  ok(same(onGearChanged(temp, NO_GEAR, null), dropped), "G11 全部外すと、好機は2手へ・ただの1歩と貫いたあとの会心は消える");
+  ok(same(onGearChanged(temp, on("foresee"), null), { ...dropped, counterTurns: 3 }), "G11 見切りの を着たままなら、延びた好機は残る");
+  ok(same(onGearChanged(temp, on("nimble"), null), { ...dropped, nimbleStep: true }), "G11 身軽な を着たままなら、ただの1歩は残る");
+  ok(same(onGearChanged(temp, on("lunge"), null), { ...dropped, lungeCritTurns: 2 }), "G11 踏みの を持ったままなら、貫いたあとの会心は残る");
+  ok(same(onGearChanged(temp, gearMods(wearing(affixed("foresee")), "raid"), null), dropped), "G11 防衛戦では、着ていても落とす");
+  ok(onGearChanged({ counterTurns: 1, nimbleStep: false, lungeCritTurns: 0 }, NO_GEAR, null).counterTurns === 1 && onGearChanged({ counterTurns: 0, nimbleStep: false, lungeCritTurns: 0 }, NO_GEAR, null).counterTurns === 0, "G11 素の長さ以下の好機は、そのまま（増やさない）");
+  for (const a of AFFIXES) if (!["foresee", "nimble", "lunge"].includes(a.key))
+    ok(same(onGearChanged(temp, on(a.key), null), dropped), `G11 ほかの銘は、一時の状態を残さない: ${a.name}`);
+  // 同じ銘の別の品へ直接替えた：一時の状態は、それを作った品のもの＝入れ替わった枠の銘が作った状態は、新しい品が同じ銘でも消える
+  ok(same(onGearChanged(temp, on("foresee"), "armor"), dropped), "G11 見切りの の防具を同じ銘の別の品へ替えると、延びた好機は2手へ");
+  ok(same(onGearChanged(temp, on("nimble"), "armor"), dropped), "G11 身軽な の防具を同じ銘の別の品へ替えると、ただの1歩は消える");
+  ok(same(onGearChanged(temp, on("lunge"), "weapon"), dropped), "G11 踏みの の武器を同じ銘の別の品へ替えると、貫いたあとの会心は消える");
+  // ほかの枠を替えただけなら、残る
+  ok(same(onGearChanged(temp, on("foresee"), "weapon"), { ...dropped, counterTurns: 3 }), "G11 武器を替えただけなら、見切りの の延びた好機は残る");
+  ok(same(onGearChanged(temp, on("nimble"), "weapon"), { ...dropped, nimbleStep: true }), "G11 武器を替えただけなら、身軽な のただの1歩は残る");
+  ok(same(onGearChanged(temp, on("lunge"), "armor"), { ...dropped, lungeCritTurns: 2 }), "G11 防具を替えただけなら、踏みの の貫いたあとの会心は残る");
+  for (const sl of ["relic", "bag"] as const) for (const k of ["foresee", "nimble", "lunge"])
+    ok(same(onGearChanged(temp, on(k), sl), onGearChanged(temp, on(k), null)), `G11 秘宝・袋の枠を替えても、銘が作った一時の状態は変わらない: ${k}/${sl}`);
+  const both = gearMods({ weapon: affixed("lunge"), armor: affixed("foresee") }, "dive");
+  ok(same(onGearChanged(temp, both, "armor"), { ...dropped, lungeCritTurns: 2 }) && same(onGearChanged(temp, both, "weapon"), { ...dropped, counterTurns: 3 }), "G11 武器と防具の両方に銘があるとき、入れ替わった枠のぶんだけ消える");
+  // 見切った攻撃の種類（engine）：遠隔の狙撃だけを見切ったときは「近接を見切った」に数えない。射手が隣で噛む一撃（遠隔の印なし）は近接
+  {
+    const foe = (ranged: boolean): Monster => ({ id: ranged ? "r" : "m", kind: MONSTER_KINDS[0], hp: 5, x: 0, y: 0, awake: true,
+      intent: ranged ? { type: "attack", x: 9, y: 9, ranged: true } : { type: "attack", x: 9, y: 9 } }) as Monster;
+    const run = (...ms: Monster[]) => resolveMonsters({ monsters: ms } as unknown as Floor, { x: 1, y: 1 });
+    const far = run(foe(true)), close = run(foe(false)), mixed = run(foe(true), foe(false)), none = run();
+    ok(far.dodges.length === 1 && far.dodgedMelee === false, "G12 遠隔の攻撃だけを見切った: 近接の見切りに数えない");
+    ok(close.dodges.length === 1 && close.dodgedMelee === true, "G12 近接を見切った: 近接の見切りに数える");
+    ok(mixed.dodges.length === 2 && mixed.dodgedMelee === true, "G12 遠隔と近接を同時に見切った: 近接の見切りに数える");
+    ok(none.dodges.length === 0 && none.dodgedMelee === false, "G12 何も見切っていない: 近接の見切りに数えない");
+    const bite = { ...foe(false), kind: MONSTER_KINDS.find((k) => k.ability === "ranged")! } as Monster; // 射手が隣で噛む一撃
+    ok(run(bite).dodgedMelee === true, "G12 射手の通常の近接を見切った: 近接の見切りに数える");
+  }
+}
+
 console.log("== G8 知らない銘のキー・知らない基でも例外を出さない ==");
 {
   const odd: Item[] = [
@@ -278,6 +438,15 @@ console.log("== G8 知らない銘のキー・知らない基でも例外を出�
     let threw = "";
     try {
       visibleLabel(it); visiblePower(it); visibleShort(it); itemPower(it); appraisalFee(it); canEquip(it); enchantUp(it);
+      // 2b：知らない銘・枠の合わない銘の品を装備していても、銘は効かず、例外も出ない
+      for (const scene of ["dive", "raid", "town"] as const) {
+        const mods = gearMods({ weapon: it, armor: it }, scene);
+        ok(mods.weapon === null && mods.armor === null, `G8 知らない銘・枠の合わない銘は効かない: ${it.id}`);
+        for (const t of GEAR_TRIGGERS) affixEffect(mods, t);
+        counterWindow(mods, "dodge"); counterWindow(mods, "ranged_dodge"); parryDivisor(mods, "plain"); parryAffix(mods, "charge"); onGearChanged({ counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 }, mods, "armor");
+        meleeAffix(mods, { targetHp: 1, targetMaxHp: 1, selfHp: 1, selfMaxHp: 1, boss: undefined });
+      }
+      ok(affixDesc("sharp") === "" && affixDesc(null) === "" && affixDesc(undefined) === "", "G8 知らない銘の説明は空");
       ok(Number.isFinite(visibleValue(it)), `G8 売値が数になる: ${it.id}`);
       const dmg = it.dmg, reduce = it.reduce;
       identify(it);

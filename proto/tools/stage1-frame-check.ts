@@ -53,6 +53,7 @@ const FORMULAS: Record<string, Uses> = {
   },
   "src/save-format.ts": { "t > 9": [1, "1桁のタイル"] },
   "src/variation.ts": { "depth <= 8": [1, "depthBand の帯"] },
+  "tools/e2e-affix.mjs": { "D >= 8": [1, "素の近接の威力の下限（倍率の差が四捨五入で消えない大きさ。深度ではない）"] },
   "tools/e2e-burst.mjs": { "s1.dom >= 8": [1, "予告マスの数"] },
   "tools/sim-weapons.ts": { "(ci + off + 8) % 8": [1, "8方向の薙ぎ"] },
   "tools/stage1-frame-check.ts": { "d >= 8": [1, "旧い8階の式（比較用）"], "d % 8": [1, "旧い8階の式（比較用）"], "depth >= 10": [1, "主の階の期待値"] },

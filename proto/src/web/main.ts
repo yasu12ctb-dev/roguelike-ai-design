@@ -23,6 +23,7 @@ import {
 import { SPELLS, spellByKey, warpDamage } from "../spells.ts";
 import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, itemPower, visibleLabel, visibleShort, visibleValue, visiblePower, appraisalFee, canEquip, sellPrice, SMITH_SELL_MUL, MERCHANT_SELL_MUL, oddmentsTier, oddmentsPrice, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
 import { equipItem, unequipItem, identifyOwned } from "../armory.ts";
+import { gearMods, affixEffect, counterWindow, parryAffix, parryDivisor, meleeAffix, lungeCritGrant, nimbleGrant, nimbleCooldown, onGearChanged, type GearMods, type GearScene, type ParriedAttack } from "../gear-effects.ts";
 import { ARTIFACT_MIN_DEPTH, rollArtifact, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../loot.ts";
 import {
   renderDeathLine, renderRediscovery, renderRumor, renderArcBeat, matchSetPiece, fillStoryletText, fillDungeonText, fillActorText,
@@ -849,8 +850,8 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   armGuard: () => { guardArmed = true; },
   monStun: (i: number) => floor?.monsters.filter((m) => m.hp > 0)[i]?.stunned ?? 0, // 薙刀 stagger E2E：会心薙ぎ後に敵が stunned になったか
   monIntents: () => (floor?.monsters.filter((m) => m.hp > 0) ?? []).map((m) => m.intent?.type ?? null), // stagger は planMonsters で intent="wait" に変換される＝それを直接観測
-  giveWeapon: (baseName: string) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { equipItem(world, it); updateStatus(); } return world.current?.equipment.weapon?.name ?? null; },
-  giveRelic: (baseName: string) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { equipItem(world, it); updateStatus(); } return world.current?.equipment.relic?.relic ?? null; }, // mending E2E（PR3・案Y）：遺物を装備して自然回復の挙動を検証
+  giveWeapon: (baseName: string) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { wear(it); updateStatus(); } return world.current?.equipment.weapon?.name ?? null; },
+  giveRelic: (baseName: string) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { wear(it); updateStatus(); } return world.current?.equipment.relic?.relic ?? null; }, // mending E2E（PR3・案Y）：遺物を装備して自然回復の挙動を検証
   forceDive: () => { if (world.current) { abyssDivePending = false; portalDivePending = false; void startDive(); } return !!world.current; },
   setHp: (v: number) => { hp = v; },
   getHp: () => hp,
@@ -884,7 +885,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   wanderState: () => ({ turns: wanderTurns, count: wanderCount, mons: (floor?.monsters ?? []).filter((m) => m.hp > 0).length }),
   wanderPositions: () => (floor?.monsters ?? []).filter((m) => m.hp > 0 && m.id.startsWith("wander")).map((m) => ({ x: m.x, y: m.y })),
   farVisible: (x: number, y: number) => { if (!floor) return null; const vis = computeFov(floor, player); return vis.has(mapIdx(floor, x, y)); },
-  giveArmor: (baseName: string, reduceOverride?: number) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { if (reduceOverride !== undefined) it.reduce = reduceOverride; equipItem(world, it); updateStatus(); } return world.current?.equipment.armor?.reduce ?? null; },
+  giveArmor: (baseName: string, reduceOverride?: number) => { const it = forgeItem(baseName, null, 0); if (it && world.current) { if (reduceOverride !== undefined) it.reduce = reduceOverride; wear(it); updateStatus(); } return world.current?.equipment.armor?.reduce ?? null; },
   spawnDmg: (dx: number, dy: number, key: string, dmgv: number, hpv?: number) => { if (!floor) return; const kind = MONSTER_KINDS.find((k) => k.key === key); if (!kind) return; floor.monsters.push({ id: `qd_${floor.monsters.length}`, kind: { ...kind, dmg: dmgv }, hp: hpv ?? kind.hp, x: player.x + dx, y: player.y + dy, awake: true, intent: null }); planMonsters(floor, player, rng, companion); },
   getExposure: () => world.current?.exposure ?? 0,
   setExposure: (v: number) => { if (world.current) world.current.exposure = v; }, // P2-B E2E
@@ -1045,7 +1046,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   trial: (scenario: string, weapon: string) => {
     if (!floor || !world.current) return false;
     const wit = trialForge(weapon); // ①武器正規化（攻撃値を TRIAL_DMG に揃える・reach/sweep は基テンプレ由来）
-    if (!wit || !equipItem(world, wit).ok) return false;
+    if (!wit || !wear(wit).ok) return false;
     // ③gearBag＝他クラス2種を控えに（正規化済み）＝戦闘中の「一手交換」を trialSwapWeapon で比較できる。
     world.current.gearBag = (["sword", "spear", "naginata"].filter((c) => c !== weapon).map((c) => trialForge(c)).filter(Boolean) as Item[]);
     floor.monsters = [];
@@ -1099,7 +1100,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     const i = target ? bag.findIndex((it) => it.slot === "weapon" && matches(it)) : bag.findIndex((it) => it.slot === "weapon");
     if (i < 0) return null;
     const incoming = bag[i], outgoing = world.current.equipment.weapon;
-    if (!equipItem(world, incoming).ok) return null;
+    if (!wear(incoming).ok) return null;
     bag.splice(i, 1); if (outgoing) bag.push(outgoing);
     trialStats.swaps++;
     updateStatus();
@@ -1113,7 +1114,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   idStow: (base: string, affix: string | null, enc = 0, n = 1) => { const ch = world.current; if (!ch) return 0; for (let i = 0; i < n; i++) { const it = idTestGear(base, affix, enc); if (it) (ch.gearBag ??= []).push(it); } return ch.gearBag?.length ?? 0; },
   idFill: (base: string, affix: string | null, enc = 0) => { const ch = world.current; if (!ch) return 0; while (packUsed(ch) < packCapacity(ch)) { const it = idTestGear(base, affix, enc); if (!it) break; (ch.gearBag ??= []).push(it); } return ch.gearBag?.length ?? 0; },
   idReset: (gold = 500, tomes = 0) => { const ch = world.current; if (!ch) return; ch.gearBag = []; world.stashGear = []; ch.gold = gold; ch.inventory = tomes ? [{ key: "idscroll", qty: tomes }] : []; world.homeUnlocked = true; updateStatus(); },
-  idTryEquip: (base: string, affix: string | null, enc = 0) => { const it = idTestGear(base, affix, enc); return it ? equipItem(world, it).ok : null; }, // 試験用の入口も equipItem を通る＝未鑑定は断られる
+  idTryEquip: (base: string, affix: string | null, enc = 0) => { const it = idTestGear(base, affix, enc); return it ? wear(it).ok : null; }, // 試験用の入口も equipItem を通る＝未鑑定は断られる
   idOpen: (which: string) => {
     const ch = world.current; if (!ch || busy) return false;
     if (which === "gear") void gearSheet(ch); else if (which === "appraise") void appraiseShop(); else if (which === "smithSell") void smithSell();
@@ -1127,7 +1128,70 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     return { gold: ch.gold, busy, used: packUsed(ch), cap: packCapacity(ch), tomes: (ch.inventory ?? []).find((x) => x.key === "idscroll")?.qty ?? 0,
       equipped: (["weapon", "armor", "relic", "bag"] as ItemSlot[]).map((sl) => ch.equipment[sl]).filter((x): x is Item => !!x).map(row), bag: (ch.gearBag ?? []).map(row), stash: (world.stashGear ?? []).map(row) };
   },
+  // ---- 段階2（2b）の銘の挙動 E2E 用（tools/e2e-affix.mjs）。装備の付け外しは本体と同じ入口（wear・doff）を通る。量や判定は足さない。 ----
+  /** 試験の盤面：自分のまわり r マスを床にし、敵・地形・亡骸・宝箱などを片づけ、戦闘の一時の状態を下ろす。階段は隅へ寄せる。 */
+  afxArena: (r = 4) => {
+    const f = floor, ch = world.current; if (!f || !ch) return false;
+    // 足場は、同じ階では毎回同じマスへ戻す（1歩動く試験を重ねて、盤面の端へ寄っていくのを防ぐ）。端に近ければ内側へ寄せる。
+    const inner = (v: number, size: number) => Math.max(r + 2, Math.min(size - r - 3, v));
+    if (afxHome?.f !== f) afxHome = { f, x: inner(player.x, f.w), y: inner(player.y, f.h) };
+    player.x = afxHome.x; player.y = afxHome.y;
+    for (let dy = -r - 1; dy <= r + 1; dy++) for (let dx = -r - 1; dx <= r + 1; dx++) {
+      const x = player.x + dx, y = player.y + dy; if (!inBounds(f, x, y)) continue;
+      f.tiles[mapIdx(f, x, y)] = Math.max(Math.abs(dx), Math.abs(dy)) <= r ? 1 : 0; f.explored[mapIdx(f, x, y)] = true;
+    }
+    f.monsters = []; f.hazards = []; f.fossils = []; f.chests = []; f.shrines = []; f.echo = null; f.downed = null; summons = []; allies = []; civics = [];
+    companion = null; world.companion = undefined; // 試験の相棒（afxMate）は、盤面ごとに置き直す
+    f.stairsUp = { x: player.x - r, y: player.y - r }; f.stairsDown = { x: player.x + r, y: player.y + r };
+    counterTurns = parryTurns = lungeCritTurns = nimbleCd = poisonTurns = poisonDmg = hasteTurns = armorBuffTurns = attackBuffTurns = shadowGuard = 0;
+    nimbleStep = chaseEarned = lastMoved = guardArmed = false; lungeArm = 0; pendingDrops.length = 0;
+    ch.xp = 0; wanderTurns = 0; wanderCount = 0; turnsSinceFloor = 0; pursuerCount = 0; // 昇級と増援で、盤面と威力が途中で変わらないようにする
+    hp = maxHp(ch); draw(); updateStatus();
+    return true;
+  },
+  afxWear: (base: string, affix: string | null, enc = 0) => { const it = forgeItem(base, affix, enc); return it && world.current && wear(it).ok ? it.name : null; },
+  afxDoff: (slot: ItemSlot) => doff(slot)?.name ?? null,
+  afxStow: (base: string, affix: string | null, enc = 0) => { const it = forgeItem(base, affix, enc); if (!it || !world.current) return null; (world.current.gearBag ??= []).push(it); return it.name; }, // 荷物へ入れるだけ（装備しない）
+  afxSpawn: (dx: number, dy: number, o: { hp?: number; maxHp?: number; dmg?: number; boss?: "elite" | "area" | "gate"; key?: string; ranged?: boolean; poison?: [number, number] } = {}) => {
+    if (!floor) return null;
+    const base = (o.ranged ? MONSTER_KINDS.find((k) => k.ability === "ranged") : MONSTER_KINDS.find((k) => k.key === (o.key ?? "rat"))) ?? MONSTER_KINDS[0];
+    const kind = { ...base, hp: o.maxHp ?? o.hp ?? base.hp, dmg: o.dmg ?? base.dmg, erratic: 0 }; // 気まぐれな動きを切る＝試験の盤面を毎回同じにする
+    const id = `afx_${floor.monsters.length}`;
+    floor.monsters.push({ id, kind, hp: o.hp ?? kind.hp, x: player.x + dx, y: player.y + dy, awake: true, intent: null, ...(o.boss ? { boss: o.boss } : {}), ...(o.poison ? { poison: o.poison[0], poisonDmg: o.poison[1] } : {}) });
+    return id;
+  },
+  afxPlan: () => { if (floor) { planMonsters(floor, player, rng, companion); if (companion) planCompanion(floor, player, companion, rng); } draw(); },
+  /** 試験の相棒を盤面に置く（銘の「隣の発動源」＝相棒の攻撃・相棒が倒した）。気まぐれな動きは切る。 */
+  afxMate: (dx: number, dy: number, dmg: number) => {
+    if (!floor) return false;
+    world.companion = { actorRef: "afx_mate", actor: { name: "試験の相棒", archetype: "wanderer", gearTags: [] }, bond: 0, exposure: 0, alive: true, maxHp: 99, recruitedGeneration: world.generation, grade: 0, feats: 0 };
+    companion = { x: player.x + dx, y: player.y + dy, hp: 99, maxHp: 99, intent: null, erratic: 0, dmg };
+    return true;
+  },
+  /** 投げ物の着弾だけを起こす（銘の「隣の発動源」＝投げ物）。照準の窓は通らない。 */
+  afxThrow: (key: string, dx: number, dy: number) => { if (world.current) resolveThrow(world.current, key, player.x + dx, player.y + dy); draw(); },
+  afxAlly: (dx: number, dy: number) => { summons.push({ x: player.x + dx, y: player.y + dy, glyph: "s", name: "試験の影", dmg: 0, turns: 99, follow: false }); },
+  afxSet: (o: { hp?: number; exposure?: number; counter?: number; lungeArm?: number; poison?: [number, number]; body?: number; heart?: number; shadow?: number }) => {
+    if (o.heart !== undefined && world.current) world.current.stats.heart = o.heart; // 心の係数を決めて、降下時の深蝕を測る
+    if (o.shadow !== undefined) shadowGuard = o.shadow; // 影分け（一撃を影が引き受ける＝傷0）
+    if (o.body !== undefined && world.current) { world.current.stats.body = o.body; hp = maxHp(world.current); } // 体を上げて、数発の被弾に耐える試験用の人物にする
+    if (o.hp !== undefined) hp = o.hp;
+    if (o.exposure !== undefined && world.current) world.current.exposure = o.exposure;
+    if (o.counter !== undefined) counterTurns = o.counter;
+    if (o.lungeArm !== undefined) { lungeShow = true; lungeArm = o.lungeArm; }
+    if (o.poison) { poisonTurns = o.poison[0]; poisonDmg = o.poison[1]; }
+  },
+  afxDir: (dx: number, dy: number) => { dirMove(dx, dy); }, // 本体の入力の合流点（方向・待機）
+  afxRaid: () => { void enterRaid("medium", 1); return mode; },
+  afxState: () => ({
+    mode, busy, hp, maxHp: world.current ? maxHp(world.current) : 0, exposure: world.current?.exposure ?? 0, px: player.x, py: player.y,
+    counterTurns, lungeCritTurns, nimbleStep, nimbleCd, waiting: !!stepWaiter, poisonTurns, mods: curMods(),
+    weapon: world.current?.equipment.weapon?.name ?? null, armor: world.current?.equipment.armor?.name ?? null,
+    pills: currentBuffs().map((b) => b.label),
+  }),
+  afxMons: () => (floor?.monsters ?? []).map((m) => ({ id: m.id, alive: m.hp > 0, dx: m.x - player.x, dy: m.y - player.y, x: m.x, y: m.y, hp: m.hp, maxHp: m.kind.hp, weak: m.weak ?? 0, stunned: m.stunned ?? 0, intent: m.intent?.type ?? null })),
 }; } catch {}
+let afxHome: { f: Floor; x: number; y: number } | null = null; // 銘の E2E の足場（afxArena が、階ごとに1つ決める）
 /** 鑑定 E2E 用：指定の（基・銘・強化）の品。銘つきは、本物の抽選（奇物堂と同じ「必ず銘つき」）から同じ組が出るまで引く＝未鑑定のまま返る。 */
 function idTestGear(base: string, affix: string | null, enc: number): Item | null {
   if (!affix) return forgeItem(base, null, enc);
@@ -1193,6 +1257,9 @@ function currentBuffs(): BuffInfo[] {
   if (deathDoorTurns > 0) b.push({ label: "死戸", turns: deathDoorTurns, unit: "手", desc: "この間は致死の一撃を耐える" });
   if (shadowGuard > 0) b.push({ label: "影", turns: shadowGuard, unit: "手", desc: "影の守り手が身を守る" });
   if (counterTurns > 0) b.push({ label: "反撃", turns: counterTurns, unit: "手", desc: `見切りの好機＝次の近接が会心（×${COUNTER_MULT}）` });
+  if (lungeCritTurns > 0) b.push({ label: "踏み", turns: lungeCritTurns, unit: "手", desc: "貫き抜けた勢い＝次の近接が会心" });
+  if (nimbleStep) b.push({ label: "身軽", turns: 1, unit: "歩", desc: "次に動く1歩は、敵が動く前に済む", count: true });
+  if (stepWaiter) b.push({ label: "追い", turns: 1, unit: "歩", desc: "敵が動く前に1歩だけ動ける（「待」で見送る）", count: true });
   if (parryTurns > 0) b.push({ label: "⛨ 弾き", turns: parryTurns, unit: "手", desc: "遠隔の狙撃を弾き返す（近接には効かない）" });
   if (chantTurns > 0) b.push({ label: "帰還詠唱", turns: chantTurns, unit: "手", desc: "詠唱中。動くか撃たれると中断" });
   if (poisonTurns > 0) b.push({ label: "毒", turns: poisonTurns, unit: "手", desc: "毎手ダメージを受ける（被毒）" });
@@ -2190,7 +2257,7 @@ async function smithReforge() {
     if (ch.gold < price) { await sheet({ text: "金貨が足りない。", options: ["出直す"] }); continue; }
     const up = enchantUp(it);
     if (!up) { await sheet({ text: "この品は打ち直せない（素性が分からない）。", options: ["わかった"] }); continue; }
-    if (!equipItem(world, up).ok) continue;
+    if (!wear(up).ok) continue;
     ch.gold -= price;
     sfx("equip");
     log(`${it.name} を打ち直した――《${up.name}》（${itemPower(up)}・−${price}金貨／所持 ${ch.gold}）。`);
@@ -2683,7 +2750,7 @@ async function homeDeposit() {
     } else { // 装備中（外して武具庫へ）
       if (homeFull()) { await sheet({ text: "武具庫がもう一杯だ。", options: ["戻る"] }); continue; }
       const sl = equipped[i - inv.length - bag.length];
-      const it = unequipItem(world, sl)!;
+      const it = doff(sl)!;
       world.stashGear ??= []; world.stashGear.push(it);
       sfx("equip"); log(`${it.name} を外して武具庫に納めた。`, "dim"); updateStatus(); save();
     }
@@ -3573,6 +3640,7 @@ function addExp(amount: number): void {
   if (!world.current) return;
   // 秘宝 adapt（深淵順応の鎧）：深蝕の蓄積（正の量）を大幅軽減＝異物/術を使うビルドの核。
   if (amount > 0 && world.current.equipment.armor?.proc === "adapt") amount *= ADAPT_EXP_MUL;
+  if (amount > 0) { const k = affixEffect(curMods(), "passive").exposureMul; if (k) amount *= k; } // 銘 静謐な＝深蝕が溜まりにくい（潜行中だけ）
   world.current.exposure += amount * diffMods(world.difficulty).exposure;
 }
 // 深蝕を祓う（正の量）。教団の烙印（exposureBrand・一時）／永続汚染（exposureTaint）より下には祓えない＝買い戻し不能の実リスク。
@@ -3641,15 +3709,15 @@ async function characterCreation() {
   if (heirAnc) {
     for (const gname of heirAnc.origin.gearTags) {
       const it = itemByName(gname);
-      if (it && !ch.equipment[it.slot]) equipItem(world, it); // 名前から作った品は鑑定済み（写しから移すへ変えるのは 2d）
+      if (it && !ch.equipment[it.slot]) wear(it); // 名前から作った品は鑑定済み（写しから移すへ変えるのは 2d）
     }
     log(`${heirAnc.origin.name}の遺した装備を受け継いだ。家督とともに。`, "cue");
   }
   // 序盤の丸腰を解消（テストプレイFB 2026-07-03・案A・ユーザー承認）：装備の空きスロットに最低限の支給品
   // （短刀＝攻+1／革鎧＝被ダメ-1・鑑定済み）を配る。継承で得た装備があればそちらを優先＝上書きしない。
   // 冒険者が丸腰で潜る不自然さの解消＝支給は最弱基ゆえ「終始シビア」の数値曲線は崩さない（序盤だけを緩める）。
-  if (!ch.equipment.weapon) { const w = forgeItem("短刀", null, 0); if (w) equipItem(world, w); }
-  if (!ch.equipment.armor)  { const a = forgeItem("革鎧", null, 0); if (a) equipItem(world, a); }
+  if (!ch.equipment.weapon) { const w = forgeItem("短刀", null, 0); if (w) wear(w); }
+  if (!ch.equipment.armor)  { const a = forgeItem("革鎧", null, 0); if (a) wear(a); }
   // 家格の恩恵（4-14G 層3）：家が栄えるほど、次の当主は家の蓄え（治癒の膏薬・餞別）を携えて発つ＝微小。
   const hr = houseRank();
   if (hr.tier >= 1) {
@@ -3950,6 +4018,8 @@ function enterRaid(scale: "small" | "medium" | "large", tier: number): Promise<v
   setAmbient(true, pseudoDepth);
   setBgm(scale === "large" ? "abyss" : "dungeon", pseudoDepth);
   applyChrome();
+  gearChanged(); // 街の防衛戦では銘が効かない＝潜行から持ち越した、銘が作った一時の状態をここで落とす（G11）
+  lungeCritTurns = 0; nimbleCd = 0; nimbleStep = false; chaseEarned = false; lastMoved = false;
   spawnRaidWave();
   planMonsters(floor, player, rng, null, allies);
   for (const a of allies) planCompanion(floor, player, a, rng, allyBlockers(a));
@@ -4081,7 +4151,7 @@ async function raidEndTurn(): Promise<void> {
           guarded = true;
           floatFx(player.x, player.y, "受け", "fl-miss"); tileFx(player.x, player.y, "tfx-ready"); tileFx(h.monster.x, h.monster.y, "tfx-slash"); sfx("crit", 0.06);
           log(`${h.monster.kind.name}の一撃を受け流した――威力を殺し（半減）、反撃の好機。`, "cue");
-          counterTurns = COUNTER_WINDOW;
+          counterTurns = Math.max(counterTurns, counterWindow(curMods(), "parry"));
         }
         // 弾き（v0.130.0・v0.131.0で反射を半減にナーフ）：raid でも遠隔の狙撃を弾き返す（近接には無効）。
         if (parryTurns > 0 && h.monster.kind.ability === "ranged" && Math.max(Math.abs(h.monster.x - player.x), Math.abs(h.monster.y - player.y)) > 1) {
@@ -4093,7 +4163,7 @@ async function raidEndTurn(): Promise<void> {
           continue;
         }
         let dmg = Math.max(1, Math.ceil(h.dmg * diffMods(world.difficulty).chipFrac), h.dmg - armorReduce(ch) - (armorBuffTurns > 0 ? ARMOR_BUFF : 0)); // 比例チップ（v0.121.0・raid も同式）
-        if (guarded) dmg = Math.ceil(dmg / 2); // 剣＝受け流し（v0.149.0＝半減・dive と対称）
+        if (guarded) dmg = Math.ceil(dmg / parryDivisor(curMods(), h.effect === "charge" ? "charge" : "plain")); // 剣＝受け流し（v0.149.0＝半減・dive と対称。防衛戦では銘が効かないので、いつも半分）
         if (deathDoorTurns > 0) dmg = 0;
         if (dmg > 0 && shadowGuard > 0) { shadowGuard--; dmg = 0; log(`${h.monster.kind.name}の一撃を、影が引き受けた。`, "dim"); }
         else if (h.effect === "heavy") { hp -= dmg; sfx("boss", 0.16); flashFx("warp"); floatFx(player.x, player.y, String(dmg), "fl-hurt"); log(`${h.monster.kind.name}の渾身の一撃！ ${dmg}の大ダメージ。`, "warn"); }
@@ -4105,7 +4175,7 @@ async function raidEndTurn(): Promise<void> {
     for (const m of res.dodges) log(`${m.kind.name}の一撃を見切った。`, "dim");
     if (res.dodges.length > 0 && hp > 0) { // D. 見切り反撃は raid でも同じ読み合い
       if (counterTurns === 0) { tileFx(player.x, player.y, "tfx-ready"); floatFx(player.x, player.y, "反撃の好機", "fl-dmg"); log("空振りの隙が見えた――反撃の好機。", "cue"); }
-      counterTurns = COUNTER_WINDOW;
+      counterTurns = Math.max(counterTurns, counterWindow(curMods(), "dodge"));
     }
     for (const a of allies) if (a.hp <= 0 && !raid.fallen.includes(a)) raid.fallen.push(a);
     // 市民への被害：隣接した獣が、逃げ遅れた者を呑む（守れなかった＝喪失）。
@@ -4145,7 +4215,7 @@ function fossilizeRaidFallen(): void {
 /** 戦場の後片付け（盤上 ephemeral とバフ/毒/召喚をクリア）。 */
 function clearRaidBoard(): void {
   raid = null; allies = []; civics = []; floor = null;
-  armorBuffTurns = attackBuffTurns = hasteTurns = deathDoorTurns = poisonTurns = poisonDmg = shadowGuard = counterTurns = parryTurns = 0; guardArmed = false; echoBoon = null;
+  armorBuffTurns = attackBuffTurns = hasteTurns = deathDoorTurns = poisonTurns = poisonDmg = shadowGuard = counterTurns = parryTurns = lungeCritTurns = nimbleCd = 0; nimbleStep = chaseEarned = false; guardArmed = false; echoBoon = null;
   summons = [];
 }
 /** 勝利＝街へ。報酬（規模×tier＋撃破＋救助＋生存仲間）・称号・年代記・戦死仲間の化石化。 */
@@ -4176,7 +4246,7 @@ async function raidVictory(): Promise<void> {
 async function raidDefeat(): Promise<void> {
   fossilizeRaidFallen();
   raid = null; allies = []; civics = [];
-  armorBuffTurns = attackBuffTurns = hasteTurns = deathDoorTurns = poisonTurns = poisonDmg = shadowGuard = counterTurns = parryTurns = 0; guardArmed = false; echoBoon = null; summons = [];
+  armorBuffTurns = attackBuffTurns = hasteTurns = deathDoorTurns = poisonTurns = poisonDmg = shadowGuard = counterTurns = parryTurns = lungeCritTurns = nimbleCd = 0; nimbleStep = chaseEarned = false; guardArmed = false; echoBoon = null; summons = [];
   raidResolve = null; // deathFlow が新しいゲームループを起こす＝この raid の await は孤児化（既存の死亡と同じ作法）
   log("街の防衛に斃れた――。", "warn");
   await deathFlow();
@@ -4668,6 +4738,7 @@ function enterFloor(depth: number, fromAbove: boolean, abyss = false, viaDoor = 
   armorBuffTurns = 0; attackBuffTurns = 0; hasteTurns = 0; deathDoorTurns = 0; chantTurns = 0; // 術バフはフロアを跨がない（戦闘内のみ）
   poisonTurns = 0; poisonDmg = 0; // 毒もフロアを跨がない（4-11G）
   summons = []; shadowGuard = 0; counterTurns = 0; parryTurns = 0; guardArmed = false; lungeArm = 0; // 召喚・影分け・反撃の好機・弾き・受け流し・踏み込みの構えもフロアを跨がない
+  lungeCritTurns = 0; nimbleCd = 0; nimbleStep = false; chaseEarned = false; lastMoved = false; // 銘が作る一時の状態もフロアを跨がない
   mendTick = 0; // 遺物 mending の回復タイマーもフロア毎に仕切り直す（前フロアの貯めで降下直後に回復させない）
   const ch = world.current!;
   ch.depth = depth;
@@ -5236,7 +5307,7 @@ function armorBlock(ch: Character, dmg: number): number {
   if (proc !== "block") return dmg;
   if (rng.next() >= ARMOR_BLOCK_CHANCE) return dmg;
   const kept = Math.max(1, Math.round(dmg * ARMOR_BLOCK_KEEP));
-  if (kept < dmg) log("受けの鎧が一撃を受け流した。", "dim");
+  if (kept < dmg) log("堅守の鎧が一撃を受け止めた。", "dim");
   return kept;
 }
 /** 防具 proc（受け以外）を被弾後に適用。m=殴ってきた敵・dmg=実際に受けた傷（>0 の時のみ効く）。潜行(dive)のみ。 */
@@ -5275,7 +5346,7 @@ let shadowGuard = 0; // 影分け：>0 の間、敵の一撃を影が肩代わ�
 //    読んで避けるだけでなく「避けて刺す」へ。数値はテストプレイ調整候補。
 const FLANK_MULT = 1.15;   // 挟撃の近接倍率（v0.117.0＝1.3 から抑制：終始シビアを守る。相棒AI改善で挟撃が常態化したぶん控えめに）
 const COUNTER_MULT = 1.2;  // 見切り反撃の会心倍率（v0.117.0＝1.75 から抑制：狙って作れるバーストが難易度を崩していたFB対応。エフェクトが手応えを担うので倍率は控えめでよい）
-const COUNTER_WINDOW = 2;  // 反撃の好機の持続（手）＝見切った次の1〜2手
+// 反撃の好機の長さ（素は2手）は engine（gear-effects.ts の counterWindow）が決める＝ここに長さの定数は置かない（G10）。
 let counterTurns = 0;      // >0 の間、次の近接が会心（消費で0・ephemeral＝フロアを跨がない）
 let parryTurns = 0;        // 弾き（移・v0.130.0）：>0 の間、遠隔の狙撃を0化して射手へ撃ち返す（近接には無効・ephemeral）
 // 剣＝受け流し（パリィ・2026-07-08 ユーザー承認／v0.149.0＝無効化→半減にナーフ・2026-07-11 FB）：剣クラス限定の守勢アクション。
@@ -5304,6 +5375,110 @@ function weaponIsSword(ch: Character): boolean {
 const PUSH_WALL_DMG = 4;   // 壁/盤外へ叩きつけたときの追加ダメージ（押し込み）
 const PUSH_COLLIDE_DMG = 2; // 他の敵にぶつけたとき、両者が受ける小ダメージ
 
+// ── 銘の挙動（段階2b・docs/stage-2-items-design.md §9.3・§9.3.1）──
+//   どの銘が、どの発動源で、どれだけ効くかは engine（gear-effects.ts）の表が決める。ここは「いま起きた発動源」を名前で渡すだけ（G10）。
+//   銘が効くのは潜行中だけ＝街の防衛戦では curMods() が何も効かない記録を返す（G11）。
+/** いま効いている銘。場面（潜行・街の防衛戦・街）ごとに engine が決める。 */
+function curMods(): GearMods {
+  const scene: GearScene = mode === "dive" ? "dive" : mode === "raid" ? "raid" : "town";
+  return gearMods(world.current?.equipment, scene);
+}
+let lungeCritTurns = 0;  // 踏みの：>0 の間、次の近接が会心（消費で0・フロアを跨がない）
+let nimbleStep = false;  // 身軽な：次の手番に動く1歩は、敵が動く前に済む（動かなければ消える）
+let nimbleCd = 0;        // 身軽な：一度効いたあと、効かない残り手数
+let lastMoved = false;   // この手番の行動が、ただの移動だったか（moveOrInteract が立て、endTurn が読んで下ろす）
+let meleeDepth = 0;      // >0 の間＝自分の近接の処理中（この間に倒した敵が「近接で倒した」）
+let chaseEarned = false; // 追いの：この手番の近接で倒した（endTurn が、敵の動く前に1歩を待つ）
+let stepWaiter: ((dx: number, dy: number) => void) | null = null; // 追いの一歩の入力待ち（endTurn の中）。待っている間は busy
+/** 自分の近接の処理を、この中で行う（この間の撃破が「近接で倒した」になる）。 */
+function inMelee(fn: () => void): void { meleeDepth++; try { fn(); } finally { meleeDepth--; } }
+/** 装備を替えたあとに呼ぶ。外した銘が作った一時の状態を消す・切り詰める（G11。中身は engine）。 */
+function gearChanged(replaced: ItemSlot | null = null): void {
+  const t = onGearChanged({ counterTurns, nimbleStep, lungeCritTurns }, curMods(), replaced);
+  counterTurns = t.counterTurns; nimbleStep = t.nimbleStep; lungeCritTurns = t.lungeCritTurns;
+}
+/** 装備の枠へ書く・空にする、画面側の入口（この2つだけを使う＝替えたあとの gearChanged を漏らさない）。
+ *  枠の中の品が実際に替わったときだけ、その枠を engine へ伝える（同じ銘の別の品へ直接替えても、前の品が作った一時の状態は消える）。
+ *  装備できなかった・同じ品をもう一度入れた、では伝えない＝一時の状態はそのまま。 */
+function wear(item: Item): { ok: boolean; prev: Item | null } {
+  const before = world.current?.equipment[item.slot] ?? null;
+  const r = equipItem(world, item);
+  gearChanged(r.ok && before !== item ? item.slot : null);
+  return r;
+}
+function doff(slot: ItemSlot): Item | null { const it = unequipItem(world, slot); gearChanged(it ? slot : null); return it; }
+/** 近接が当たった（狙った1体が生きていれば）：呪詛の＝攻撃を弱める。 */
+function meleeHitAffix(mon: Monster): void {
+  const turns = affixEffect(curMods(), "melee_hit").weakTurns;
+  if (turns && mon.hp > 0) { mon.weak = Math.max(mon.weak ?? 0, turns); log(`呪詛が${mon.kind.name}に絡みつく――力が萎える。`, "dim"); }
+}
+/** 近接が会心だった：崩しの＝当たった敵が次の一手を失う／業火の＝隣り合う他の敵にも傷。押しの は critPushCells。 */
+function meleeCritAffix(mon: Monster, dmg: number): void {
+  if (!floor) return;
+  const fx = affixEffect(curMods(), "melee_crit");
+  if (fx.staggerTurns && mon.hp > 0) { mon.stunned = Math.max(mon.stunned ?? 0, fx.staggerTurns); log(`${mon.kind.name}の体勢が崩れた――次の一手が遅れる。`, "dim"); }
+  if (fx.splashFrac) {
+    const splash = Math.max(1, Math.round(dmg * fx.splashFrac));
+    for (const m of floor.monsters) {
+      if (m.hp <= 0 || m === mon) continue;
+      if (Math.max(Math.abs(m.x - mon.x), Math.abs(m.y - mon.y)) > 1) continue;
+      m.hp -= splash; flashFx("warp", { x: m.x, y: m.y }); floatFx(m.x, m.y, String(splash), "fl-dmg");
+      if (m.hp <= 0) downOrKill(m, `業火が${m.kind.name}を呑んだ。`);
+    }
+  }
+}
+/** 会心の押し出しのマス数（素は1。押しの で2）。 */
+const critPushCells = (): number => affixEffect(curMods(), "melee_crit").pushCells ?? 1;
+/** 近接で倒した：追いの＝敵が動く前に1歩／飢えた＝体力が戻る／祓いの＝深蝕が引く。 */
+function meleeKillAffix(): void {
+  const ch = world.current;
+  if (!ch) return;
+  const fx = affixEffect(curMods(), "melee_kill");
+  if (fx.chaseStep) chaseEarned = true;
+  if (fx.killHealFrac && deathDoorTurns === 0 && hp > 0 && hp < maxHp(ch)) {
+    const before = hp;
+    hp = Math.min(maxHp(ch), hp + Math.max(1, Math.round(maxHp(ch) * fx.killHealFrac)));
+    floatFx(player.x, player.y, `+${hp - before}`, "fl-heal"); log(`飢えが満ちる（HP＋${hp - before}）。`, "dim");
+  }
+  if (fx.killCleanse) cleanseExposure(ch, fx.killCleanse);
+}
+/** 被弾のあとの銘。m=殴ってきた敵・dmg=実際に受けた傷（0＝無傷で済んだ）・parried=受け流した一撃の種類（受け流していなければ null）。
+ *  発動源：傷を受けた（聖別の・身軽な）／近接の傷を受けた＝隣接の敵から（棘の・喰らう）／受け流しが成功した（返しの）。
+ *  受け流しが成功していれば、そのあと傷が0になっても（時滑・影・死戸）返しの一太刀は1回出る。傷が条件の銘は、傷が0なら出ない。 */
+function hurtAffix(ch: Character, m: Monster, dmg: number, parried: ParriedAttack | null): void {
+  const mods = curMods();
+  if (dmg > 0) {
+    const fx = affixEffect(mods, "hurt");
+    if (fx.hurtCleanse) cleanseExposure(ch, fx.hurtCleanse);
+    if (nimbleGrant(mods, nimbleCd)) nimbleStep = true;
+    if (Math.max(Math.abs(m.x - player.x), Math.abs(m.y - player.y)) <= 1) {
+      const near = affixEffect(mods, "melee_hurt");
+      if (near.thornFrac && m.hp > 0) {
+        const recoil = Math.max(1, Math.round(dmg * near.thornFrac));
+        m.hp -= recoil;
+        if (m.hp <= 0) downOrKill(m, `${m.kind.name}は棘に貫かれて斃れた。`);
+        else log(`棘が${m.kind.name}へ${recoil}を返す。`, "dim");
+      }
+      if (near.leechFrac && m.hp > 0) {
+        const bite = Math.max(1, Math.round(dmg * near.leechFrac));
+        m.hp -= bite;
+        if (hp > 0) hp = Math.min(maxHp(ch), hp + bite);
+        log(`鎧が${m.kind.name}を喰らう――${bite}を奪った。`, "dim");
+        if (m.hp <= 0) downOrKill(m, `${m.kind.name}は鎧に喰い尽くされた。`);
+      }
+    }
+  }
+  if (parried && hp > 0 && m.hp > 0) {
+    const mul = parryAffix(mods, parried).riposteMul; // 突進を受け流したときは「なし」（どれに効くかは engine）
+    if (mul) {
+      const back = Math.max(1, Math.round((meleeDmg(ch) + (attackBuffTurns > 0 ? ATTACK_BUFF : 0)) * mul));
+      m.hp -= back; floatFx(m.x, m.y, String(back), "fl-dmg"); tileFx(m.x, m.y, "tfx-slash");
+      if (m.hp <= 0) downOrKill(m, `返しの一太刀が${m.kind.name}を斬り伏せた。`);
+      else log(`受け流しざまに返す――${m.kind.name}へ${back}。`, "cue");
+    }
+  }
+}
+
 /** 挟撃判定：この敵に隣接する生存味方（相棒/召喚/raid共闘者）がいるか。 */
 function flankedByAlly(m: Monster): boolean {
   const adj = (x: number, y: number) => Math.max(Math.abs(m.x - x), Math.abs(m.y - y)) <= 1;
@@ -5317,13 +5492,16 @@ function flankedByAlly(m: Monster): boolean {
  *  会心（希少）＝斬光＋マイクロシェイク＋特大数字／挟撃（高頻度）＝控えめな楔＝頻度に合わせた強度。
  *  lunge（踏み込み・E）＝会心は乗らず counterTurns も消費しない（窓は残る）＝「貫いて離脱」と「刺し込む会心」の択。 */
 function meleeWithPositioning(base: number, mon: Monster, opts?: { lunge?: boolean }): { dmg: number; crit: boolean; flank: boolean } {
-  let dmg = base;
-  const crit = !opts?.lunge && counterTurns > 0; // 踏み込みは会心が乗らない（枷）
+  // 近接が当たった：狩りの・粘りの・鎮めの（倍率）／挟みの（挟撃の倍率）／初太刀の（会心）。条件の判定と量は engine（銘が無ければ素のまま）。
+  const fx = meleeAffix(curMods(), { targetHp: mon.hp, targetMaxHp: mon.kind.hp, selfHp: hp, selfMaxHp: world.current ? maxHp(world.current) : hp, boss: mon.boss });
+  let dmg = fx.mul === 1 ? base : Math.round(base * fx.mul);
+  const fromCounter = counterTurns > 0, fromLunge = lungeCritTurns > 0;
+  const crit = !opts?.lunge && (fromCounter || fromLunge || fx.crit); // 踏み込みは会心が乗らない（枷）
   const flank = flankedByAlly(mon);
-  if (crit) { dmg = Math.round(dmg * COUNTER_MULT); counterTurns = 0; } // 好機は一撃で消費
-  if (flank) dmg = Math.round(dmg * FLANK_MULT);
+  if (crit) { dmg = Math.round(dmg * COUNTER_MULT); counterTurns = 0; lungeCritTurns = 0; } // 好機は一撃で消費（踏みの の会心も同じ）
+  if (flank) dmg = Math.round(dmg * (fx.flankMul ?? FLANK_MULT));
   if (flank) tileFx(mon.x, mon.y, "tfx-press"); // 挟撃＝両側から閉じる楔（控えめ）
-  if (crit) { tileFx(mon.x, mon.y, "tfx-slash"); shakeGrid(); sfx("crit"); log(`見切りからの反撃！ 会心の${dmg}。`, "cue"); }
+  if (crit) { tileFx(mon.x, mon.y, "tfx-slash"); shakeGrid(); sfx("crit"); log(fromCounter ? `見切りからの反撃！ 会心の${dmg}。` : fromLunge ? `貫き抜けた勢いのまま――会心の${dmg}。` : `初太刀――会心の${dmg}。`, "cue"); }
   else if (flank) log(`挟み撃ち！ ${dmg}の一撃。`);
   return { dmg, crit, flank };
 }
@@ -5599,16 +5777,19 @@ function pushBlocker(x: number, y: number): "wall" | "enemy" | "clear" {
  *  空き床＝移動／壁・盤外＝叩きつけ追加ダメ／他の敵＝両者に小ダメ・詰まる。ハザード地形は着地点に適用。
  *  ★フェーズ2③④：押し出して敵をその攻撃射程の外へ出せたら、末尾で予告一撃をキャンセル（無傷）。射程内なら温存＝反撃を受ける。
  *  押した敵（mon）本体の撃破は呼び側の死亡判定に委ねる（二重報酬を避ける）。巻き込んだ他の敵はここで撃破処理。 */
-function pushEnemy(mon: Monster, dx: number, dy: number): void {
+function pushEnemy(mon: Monster, dx: number, dy: number, cells = 1): void {
   if (!floor) return;
   const px = Math.sign(dx), py = Math.sign(dy);
   if (px === 0 && py === 0) return;
+  // cells＝押し出すマス数（素は1。押しの で2）。1マスずつ判定し、壁・敵に当たったらそこで止まる（当たった処理は1マスのときと同じ）。
+  for (let step = 0; step < cells && mon.hp > 0; step++) {
   const nx = mon.x + px, ny = mon.y + py;
   const b = pushBlocker(nx, ny);
   if (b === "wall") {
     mon.hp -= PUSH_WALL_DMG;
     floatFx(mon.x, mon.y, `+${PUSH_WALL_DMG}`, "fl-dmg"); tileFx(mon.x, mon.y, "tfx-slash");
     log(`${mon.kind.name}を壁に叩きつけた（追加 ${PUSH_WALL_DMG}）。`, "cue");
+    break;
   } else if (b === "enemy") {
     const other = floor.monsters.find((mm) => mm.hp > 0 && mm.x === nx && mm.y === ny);
     if (other) {
@@ -5617,15 +5798,17 @@ function pushEnemy(mon: Monster, dx: number, dy: number): void {
       log(`${mon.kind.name}を突き飛ばし、後ろの${other.kind.name}とぶつかった。`, "dim");
       if (other.hp <= 0) { if (mode === "raid") raidKill(other); else downOrKill(other); }
     }
+    break;
   } else {
     mon.x = nx; mon.y = ny; tileFx(nx, ny, "tfx-press");
-    log(`${mon.kind.name}を突き飛ばした。`, "dim");
+    if (step === 0) log(`${mon.kind.name}を突き飛ばした。`, "dim");
     applyHazardToEnemy(mon, true); // ★着地点がハザードなら即・叩き込む（位置取りの通貨×地形の本命シナジー）
     // ★相殺防止（2026-07-16 バグ修正）：敵を相対移動させたら、その敵の“古い move 予告”（押し出し前に @ へ接近する destination で
     //   計算済み）を無効化する。さもないと直後の resolveMonsters がその stale な move を適用し、押し出した位置を上書きしてしまう
     //   （距離2の敵を巻き込む薙刀の会心押し出し等で「狙った方向へ飛ばない」体感バグ）。attack 予告は下の射程再判定（PR#351）に委ねる。
     if (mon.hp > 0 && mon.intent?.type === "move") mon.intent = { type: "wait" };
   }
+  } // 1マスぶんの終わり
   // フェーズ2③④（2026-07-09）：押し出しで敵をその攻撃射程の外へ出したら、予告していた一撃をキャンセル（無傷の取引）。
   //   まだ届く＝reach≥2 の長柄で1マス押しても距離内 or 壁で押せず隣接のまま＝intent 温存＝反撃を受ける（④）。
   //   ＝剣の見切り→反撃（会心で押し出し）が「押し出して射程外に出せた時だけ」無傷になる。標的が @ の攻撃予告のみ対象。
@@ -5654,7 +5837,7 @@ function swordShockwave(struck: Monster): void {
   if (!others.length) return;
   log("剣圧が波打つ――周囲の敵をまとめて弾き飛ばした！", "cue");
   for (const m of others) {
-    pushEnemy(m, Math.sign(m.x - player.x), Math.sign(m.y - player.y));
+    pushEnemy(m, Math.sign(m.x - player.x), Math.sign(m.y - player.y), critPushCells());
     if (m.hp <= 0) { if (mode === "raid") raidKill(m); else downOrKill(m); } // 壁叩きつけ等で斃れた巻き込みはここで確定（pushEnemy は押した本体の死亡判定を呼び側へ委ねる）
   }
 }
@@ -5676,7 +5859,10 @@ function lungeThrough(mon: Monster, dx: number, dy: number): void {
   const bx = ox + px, by = oy + py;     // 敵の背後
   if (pushBlocker(ox, oy) === "clear") { player = { x: ox, y: oy }; log("貫き抜けた。", "cue"); }
   else if (mon.hp > 0 && pushBlocker(bx, by) === "clear") { player = { x: bx, y: by }; log(`${mon.kind.name}を貫き抜けた。`, "cue"); }
-  else log("貫き先が塞がっている。その場で打った。", "dim");
+  else { log("貫き先が塞がっている。その場で打った。", "dim"); return; }
+  // 踏み込みで貫いた：踏みの＝このあとの近接が会心（長さは engine）。
+  const grant = lungeCritGrant(curMods());
+  if (grant > 0) { lungeCritTurns = Math.max(lungeCritTurns, grant); log("踏み込みの勢いが残る――次の近接が会心。", "cue"); }
 }
 
 const SPEAR_ADJ_MUL = 0.5; // フェーズ1：槍の距離1（隣接）ダメージ倍率＝近距離で弱い（距離2は満額）。テスト調整候補。
@@ -5695,7 +5881,7 @@ function spearStrike(mon: Monster | undefined, mon2: Monster | undefined, pdx: n
   //   遺言の残響・槍＝この1回だけ距離1減衰なし（先代の間合い）＝隣接でも満額で突ける。
   if (mon && primary === mon) {
     if (echoBoon === "spear") { echoBoon = null; log("先代の突きの間合いが宿る――懐でも、穂先は鈍らない。", "cue"); }
-    else hitR.dmg = Math.max(1, Math.round(hitR.dmg * SPEAR_ADJ_MUL));
+    else hitR.dmg = Math.max(1, Math.round(hitR.dmg * (affixEffect(curMods(), "passive").closeSpearMul ?? SPEAR_ADJ_MUL))); // 懐の（槍）＝隣接の威力が落ちにくい
   }
   primary.hp -= hitR.dmg;
   sfx(primary.boss ? "crit" : "hit");
@@ -5717,6 +5903,8 @@ function spearStrike(mon: Monster | undefined, mon2: Monster | undefined, pdx: n
       hp = Math.min(maxHp(ch), hp + drained);
     }
     applyWeaponProc(ch, primary, hitR.dmg); // proc は primary のみ（余波で倒れた敵は proc 側の downOrKill が一度だけ処理）
+    meleeHitAffix(primary);                          // 銘（近接が当たった）も primary のみ
+    if (hitR.crit) meleeCritAffix(primary, hitR.dmg); // 銘（近接が会心だった）
   }
   if (primary.hp > 0) {
     log(`${primary.kind.name}に${hitR.dmg}の一撃。`);
@@ -5727,7 +5915,7 @@ function spearStrike(mon: Monster | undefined, mon2: Monster | undefined, pdx: n
       log(`${primary.kind.name}の棘が反射する――${recoil}の傷。`, "warn");
     }
   }
-  if (primary.hp > 0 && hitR.crit) pushEnemy(primary, pdx, pdy); // C：会心のみ押し出し（全ダメージ適用後）
+  if (primary.hp > 0 && hitR.crit) pushEnemy(primary, pdx, pdy, critPushCells()); // C：会心のみ押し出し（全ダメージ適用後）
   if (primary.hp <= 0) kill(primary);
 }
 
@@ -5774,6 +5962,8 @@ function naginataSweep(sdx: number, sdy: number): void {
         hp = Math.min(maxHp(ch), hp + drained);
       }
       applyWeaponProc(ch, center, hitR.dmg); // proc は中央のみ（余波で倒れた敵は proc 側の downOrKill が一度だけ処理）
+      meleeHitAffix(center);                          // 銘（近接が当たった）も中央のみ
+      if (hitR.crit) meleeCritAffix(center, hitR.dmg); // 銘（近接が会心だった）
     }
     if (center.hp > 0) {
       log(`長柄が薙ぐ――${center.kind.name}に${hitR.dmg}。`, "cue");
@@ -5795,7 +5985,7 @@ function naginataSweep(sdx: number, sdy: number): void {
     let staggered = 0;
     for (const m of [center, ...shoulders]) {
       if (m && m.hp > 0) {
-        pushEnemy(m, Math.sign(m.x - player.x), Math.sign(m.y - player.y));
+        pushEnemy(m, Math.sign(m.x - player.x), Math.sign(m.y - player.y), critPushCells());
         if (m.hp <= 0) { if (m !== center) kill(m); continue; } // 壁叩きつけ死＝撃破処理（中央は末尾の kill に委ねる＝二重発火防止）
         m.stunned = Math.max(m.stunned ?? 0, stag); staggered++;
       }
@@ -5804,6 +5994,21 @@ function naginataSweep(sdx: number, sdy: number): void {
     if (staggered > 1) log("薙ぎ払いが体勢を崩す――崩れた者は次の一手が遅れる。", "cue");
   }
   if (center && center.hp <= 0) kill(center); // 中央の撃破は最後に一度（proc/余波の後）
+}
+
+/** 懐の（薙刀）：隣接の敵1体を、威力を落として斬る。会心・押し出し・挟撃・武器の発動効果は乗らない（肩と同じ、素の一撃）。 */
+function naginataJab(mon: Monster, mul: number): void {
+  const ch = world.current!;
+  const dmg = Math.max(1, Math.round((meleeDmg(ch) + (attackBuffTurns > 0 ? ATTACK_BUFF : 0)) * mul));
+  mon.hp -= dmg; sfx("hit"); floatFx(mon.x, mon.y, String(dmg), "fl-dmg");
+  if (mon.hp <= 0) { downOrKill(mon); return; }
+  log(`柄を短く持ち、懐の${mon.kind.name}を斬る――${dmg}。`);
+  if (mon.kind.ability === "reflect" && deathDoorTurns === 0) { // 棘＝近接を罰する（懐の一撃も近接）
+    const recoil = Math.max(1, Math.round(dmg * REFLECT_FRAC));
+    hp -= recoil; sfx("hurt"); flashFx("warp", { x: player.x, y: player.y });
+    floatFx(player.x, player.y, String(recoil), "fl-hurt");
+    log(`${mon.kind.name}の棘が反射する――${recoil}の傷。`, "warn");
+  }
 }
 
 let abyssDivePending = false; // 次の潜行が「奉献の試練」（深淵帯への直下降）か
@@ -5899,6 +6104,7 @@ function resumeDive(snap: DiveSnapshot): void {
 
 // ---------- 1ターンの処理 ----------
 async function playerAct(dx: number, dy: number) {
+  if (stepWaiter) { stepWaiter(dx, dy); return; } // 追いの一歩の入力待ち＝方向と待機だけを受ける
   if (busy || overlayEl.classList.contains("show") || mode !== "dive" || !floor || !world.current) return; // シート表示中は盤面を動かさない（入れ子シート裏での再入防止）
   hidePeek(); // 行動したら「調べる」ポップは畳む
 
@@ -5944,9 +6150,14 @@ async function endTurn() {
   // 術バフの計時（毎手減算。疾走中はこの手番の敵を飛ばす。死戸は明けに揺り戻し）。
   if (armorBuffTurns > 0) armorBuffTurns--;
   if (counterTurns > 0) counterTurns--; // 反撃の好機は短い（見切った直後の1〜2手だけ）
+  if (lungeCritTurns > 0) lungeCritTurns--; // 踏みの：貫き抜けたあとの会心も短い
+  if (nimbleCd > 0) nimbleCd--;         // 身軽な：一度効いたあとの、効かない間
   if (parryTurns > 0) parryTurns--;     // 弾き（v0.130.0）：持続手数を減らす
   if (attackBuffTurns > 0) attackBuffTurns--;
-  const hasted = hasteTurns > 0; if (hasteTurns > 0) hasteTurns--;
+  // 身軽な：傷を受けた次の手番に動いた1歩は、敵が動く前に済む（疾走と同じ仕組み＝この手番の敵を飛ばす）。動かなければ消える。
+  const freeMove = nimbleStep && lastMoved; nimbleStep = false; lastMoved = false;
+  if (freeMove) nimbleCd = nimbleCooldown(curMods());
+  const hasted = hasteTurns > 0 || freeMove; if (hasteTurns > 0) hasteTurns--;
   if (deathDoorTurns > 0) { deathDoorTurns--; if (deathDoorTurns === 0) { addExp(0.4); log("死戸が閉じる……深みの揺り戻し（深蝕＋0.4）。", "warn"); } }
   // 腐喰（継続ダメ・4-11F③）：毒を受けた敵は毎手 poisonDmg を失う。死亡は通常の撃破処理へ。
   for (const m of floor.monsters) {
@@ -6013,7 +6224,9 @@ async function endTurn() {
   }
 
   resolveSummons(); // 召喚（一時味方）の手番＝隣接敵を討つ／最寄りへ寄る・寿命を消費（味方なので疾走中も動く＝E）
-  if (hasted) log("疾走――敵が止まって見える。もう一手。", "dim");
+  if (hasted) log(freeMove ? "身軽な一歩――敵が動く前に、もう一手。" : "疾走――敵が止まって見える。もう一手。", "dim");
+  // 追いの：近接で倒した手番は、敵が動く前に1歩だけ動ける（移動だけ）。敵が動かない手番（疾走・身軽な一歩）では待たない。
+  if (chaseEarned) { chaseEarned = false; if (!hasted && hp > 0) await chaseStepPrompt(); }
   if (!hasted) {
   // 相棒の手番（4-14C）：予告した一手を実行（@に追従し隣接敵を討つ）。連帯深蝕も上がる。
   if (companion && companion.hp > 0 && world.companion) {
@@ -6049,12 +6262,14 @@ async function endTurn() {
       // 剣＝受け流し（パリィ）：構え中は隣接の通常近接「1撃だけ」を半減＋反撃の好機。遠隔・溜め大技(heavy)には効かない（それらは退いて見切る既存ルート）。
       //   v0.149.0＝無効化→半減にナーフ（テストプレイFB「受けが強すぎる」・sim検証で半減でも剣の成績はほぼ不変＝安全なナーフ）。
       let guarded = false;
+      let parried: ParriedAttack | null = null; // 受け流した一撃の種類（銘が効くかは engine が決める。突進には効かない）
       if (guardArmed && h.effect !== "heavy" && Math.max(Math.abs(h.monster.x - player.x), Math.abs(h.monster.y - player.y)) <= 1) {
         guardArmed = false; // 1撃のみ消費（複数の同時攻撃なら残りは喰らう＝難易度維持）
         guarded = true;     // 最終ダメージ確定後に半減を適用（0にはしない）
+        parried = h.effect === "charge" ? "charge" : "plain";
         floatFx(player.x, player.y, "受け", "fl-miss"); tileFx(player.x, player.y, "tfx-ready"); tileFx(h.monster.x, h.monster.y, "tfx-slash"); sfx("crit", 0.06);
-        log(`${h.monster.kind.name}の一撃を受け流した――威力を殺し（半減）、反撃の好機（次の近接が会心）。`, "cue");
-        counterTurns = COUNTER_WINDOW;
+        log(`${h.monster.kind.name}の一撃を受け流した――威力を殺し（${parryDivisor(curMods(), parried) === 2 ? "半減" : `${parryDivisor(curMods(), parried)}分の1`}）、反撃の好機（次の近接が会心）。`, "cue");
+        counterTurns = Math.max(counterTurns, counterWindow(curMods(), "parry"));
       }
       // 弾き（移・v0.130.0・v0.131.0で反射を半減にナーフ）：持続中は遠隔の狙撃を0化し、射手へ半減を撃ち返す（近接には効かない＝時滑/死戸より前に判定）。
       if (parryTurns > 0 && h.monster.kind.ability === "ranged" && Math.max(Math.abs(h.monster.x - player.x), Math.abs(h.monster.y - player.y)) > 1) {
@@ -6067,7 +6282,9 @@ async function endTurn() {
       }
       // 秘宝 timeslip（時詠みの懐中時計）：被弾を低確率で完全回避（時をわずかに滑らせる）。死戸/影分けの前に判定。
       if (ch.equipment.relic?.relic === "timeslip" && rng.next() < TIMESLIP_CHANCE) {
-        floatFx(player.x, player.y, "時滑", "fl-miss"); log(`時が滑り、${h.monster.kind.name}の一撃が逸れた。`, "dim"); continue;
+        floatFx(player.x, player.y, "時滑", "fl-miss"); log(`時が滑り、${h.monster.kind.name}の一撃が逸れた。`, "dim");
+        hurtAffix(ch, h.monster, 0, parried); // 受け流しは成立している＝無傷でも、返しの一太刀は出る（傷が条件の銘は出ない）
+        continue;
       }
       // 防具＋硬鱗で軽減。下限＝max(固定1, 素の攻×chipFrac)＝比例チップ（v0.121.0 防具飽和対策：normal+ では
       // 軽減をどれだけ積んでも強敵の一撃は最低限痛い。easy は chipFrac=0＝従来の下限1）。
@@ -6075,7 +6292,7 @@ async function endTurn() {
       dmg = armorBlock(ch, dmg); // 防具 proc「受け／無効化」：一定確率でその一撃を軽減 or 0に（被ダメ確定前）
       if (guarded) { // 剣＝受け流し（v0.149.0＝半減・下限1は ceil が担保）。遺言の残響・剣＝この1回だけ完全無効化（先代の腕前）。
         if (echoBoon === "sword") { echoBoon = null; dmg = 0; log("先代の受けの冴えが宿る――一撃を、完全に殺した。", "cue"); }
-        else dmg = Math.ceil(dmg / 2);
+        else dmg = Math.ceil(dmg / parryDivisor(curMods(), parried ?? "plain")); // 素は半分。受けの で3分の1（割る数は engine。突進は素のまま）
       }
       if (deathDoorTurns > 0) dmg = 0; // 死戸＝無敵
       if (dmg > 0 && shadowGuard > 0) { shadowGuard--; dmg = 0; log(`${h.monster.kind.name}の一撃を、影が引き受けた。`, "dim"); } // 影分け
@@ -6115,13 +6332,14 @@ async function endTurn() {
       }
       // 防具 proc（棘/怯み/威圧/清め）：実際に傷を負った時のみ発動（受けは上で dmg に適用済み）
       applyArmorProc(ch, h.monster, dmg);
+      hurtAffix(ch, h.monster, dmg, parried); // 銘（傷を受けた・近接の傷を受けた・受け流しが成功した）
     }
   }
   guardArmed = false; // 受け流しは1敵手番で解決＝残れば読み違い（構えを無駄にした＝一手の丸損）
   for (const m of res.dodges) { floatFx(player.x, player.y, "見切", "fl-miss"); log(`${m.kind.name}の一撃を見切った。`, "dim"); }
   if (res.dodges.length > 0 && hp > 0) { // D. ジャスト見切り→反撃：空振りを誘った直後は次の近接が会心
     if (counterTurns === 0) { tileFx(player.x, player.y, "tfx-ready"); floatFx(player.x, player.y, "反撃の好機", "fl-dmg"); log("空振りの隙が見えた――反撃の好機（次の近接が会心）。", "cue"); }
-    counterTurns = COUNTER_WINDOW;
+    counterTurns = Math.max(counterTurns, counterWindow(curMods(), res.dodgedMelee ? "dodge" : "ranged_dodge")); // 見切りの で延びるのは、潜行で敵の近接を見切ったときだけ（遠隔だけなら素）
     showGuideOnce("guide_dodge_seen", "いま反撃の好機――敵へ踏み込め。"); // 注記C-1（PR4）：初めての見切り成功
   }
   if (companion && companion.hp <= 0) companionDies(); // 相棒の戦死＝化石化
@@ -6252,6 +6470,7 @@ function announceBossCues() {
 /** 撃破処理の入口。敵性化探索者ボス（出自=化石）は「討つ/鎮める」へ。それ以外は通常撃破。 */
 function downOrKill(mon: Monster, killLine?: string) {
   floatFx(mon.x, mon.y, "＊", "fl-kill"); // 撃破の燐光（v0.99.0・純表示）
+  if (meleeDepth > 0) meleeKillAffix(); // 銘（近接で倒した）。術・毒・相棒・棘で倒したときは、ここへ来ても近接の処理中ではない
   if (floor?.echo?.kind === "curse" && floor.echo.shadeId && mon.id === floor.echo.shadeId) echoShadeReward(); // 呪詛：怨念の影の撃破報酬
   if (mon.boss === "area" && mon.fossilId) {
     pendingBossResolve.push(mon);
@@ -6352,7 +6571,7 @@ async function equipPrompt(item: Item) {
       : [stow, "見送る（置いていく）"],
   });
   const r = { pick: wearable ? r0.pick : r0.pick + 1 }; // 1=装備 2=しまう 3=見送る にそろえる
-  if (r.pick === 1 && equipItem(world, item).ok) {
+  if (r.pick === 1 && wear(item).ok) {
     sfx("equip");
     log(`${item.name} を装備した（${itemPower(item)}）。`);
     if (item.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
@@ -6965,7 +7184,8 @@ async function castSpell(key: string) {
 
   // 秘宝 spellcrown（秘術の宝冠）：術の深蝕コストを軽減＝魔法ビルドの核。
   const crownCost = ch.equipment.relic?.relic === "spellcrown" ? SPELLCROWN_COST_MUL : 1;
-  const gain = def.cost * heartFactor(ch) * crownCost; // 心（染み込み係数）で術の深蝕代償が和らぐ＝v2 の主累積源①
+  const clearCost = affixEffect(curMods(), "passive").spellCostMul ?? 1; // 銘 澄みの＝術の代償が軽い（潜行中だけ）
+  const gain = def.cost * heartFactor(ch) * crownCost * clearCost; // 心（染み込み係数）で術の深蝕代償が和らぐ＝v2 の主累積源①
   addExp(gain);
   log(`（${def.name}の代償：深蝕＋${gain.toFixed(2)}）`, "dim");
   await turnPass();
@@ -7151,9 +7371,52 @@ function rollKillLoot(mon: Monster, trail: GearTrail): void {
 }
 
 /** 移動 or 体当たり。falseなら手番を消費しない（壁） */
+/** 空いた床へ1歩動く（回復ノードと地形ハザードの、進入の効果つき）。階段の確認は呼び出し側。 */
+function stepTo(nx: number, ny: number): void {
+  const f = floor!;
+  // 回復ノード（v2）：踏むと一度だけ効く（効く余地が無ければ温存して素通り）。
+  const shr = f.shrines.find((s) => !s.used && s.x === nx && s.y === ny);
+  if (shr) useShrine(shr);
+  player = { x: nx, y: ny };
+  sfx("move");
+  onPlayerEnterHazard(); // 地形ハザード：進入時の即効果（業火＝即燃焼／毒沼＝毒付与／崩れ床＝軋み）。steppedOnHazard も立つ。
+}
+/** 追いの一歩で踏み込めるマスか＝床で、敵も味方も、踏むと場面が開くもの（亡骸・遺品・宝箱・人・扉・階段）も無い。 */
+function plainFloor(nx: number, ny: number): boolean {
+  const f = floor;
+  if (!f || tileAt(f, nx, ny) !== 1) return false;
+  const at = (p: { x: number; y: number } | null | undefined): boolean => !!p && p.x === nx && p.y === ny;
+  if (f.monsters.some((m) => m.hp > 0 && at(m)) || at(companion) || summons.some(at)) return false;
+  if (f.fossils.some((e) => !e.resolved && at(e)) || f.chests.some((c) => !c.opened && at(c))) return false;
+  if ((f.echo?.loot && !f.echo.loot.taken && at(f.echo.loot)) || (f.echo?.ward && !f.echo.ward.awake && at(f.echo.ward))) return false;
+  if (at(f.downed) || at(f.delver) || at(f.aurelSite) || at(f.returnDoor) || at(f.stairsDown) || at(f.stairsUp)) return false;
+  return true;
+}
+/** 追いの一歩：近接で倒した手番は、敵が動く前に、空いた床へ1歩だけ動ける。その場で待てば（待機）見送る。
+ *  手番の終わりの処理の中で待つ＝待っている間は busy で、方向と待機のほかの操作を受け付けない（装備も替えられない）。 */
+async function chaseStepPrompt(): Promise<void> {
+  if (!floor) return;
+  const wasBusy = busy;
+  busy = true;
+  log("追いの一歩――敵が動く前に、1歩だけ動ける（「待」で見送る）。", "cue");
+  tileFx(player.x, player.y, "tfx-ready");
+  await new Promise<void>((resolve) => {
+    stepWaiter = (dx, dy) => {
+      if (dx === 0 && dy === 0) { log("追いの一歩を見送った。", "dim"); stepWaiter = null; resolve(); return; }
+      const nx = player.x + dx, ny = player.y + dy;
+      if (!plainFloor(nx, ny)) { log("追いの一歩で踏み込めるのは、空いた床だけだ。", "dim"); return; }
+      stepTo(nx, ny);
+      stepWaiter = null; resolve();
+    };
+    draw(); updateStatus(); // 倒したあとの盤面と、「追い」の表示を出してから待つ
+  });
+  busy = wasBusy;
+}
+
 function moveOrInteract(nx: number, ny: number): boolean {
   const f = floor!;
   steppedOnHazard = false; // 地形ハザード：この一手で進入したか（連続移動の停止判定用）。毎回リセット。
+  lastMoved = false;       // この一手が、ただの移動だったか（身軽な の判定用）。移動が確定した分岐だけが立てる。
   if (tileAt(f, nx, ny) !== 1) return false;
 
   const mon = f.monsters.find((m) => m.hp > 0 && m.x === nx && m.y === ny);
@@ -7166,7 +7429,7 @@ function moveOrInteract(nx: number, ny: number): boolean {
     } else {
       const bx = player.x + sdx * 2, by = player.y + sdy * 2; // 直線の 2 マス目（貫通対象）
       const mon2 = f.monsters.find((m) => m.hp > 0 && m.x === bx && m.y === by);
-      if (mon || mon2) { spearStrike(mon, mon2, sdx, sdy); return true; }
+      if (mon || mon2) { inMelee(() => spearStrike(mon, mon2, sdx, sdy)); return true; }
       // 直線上に敵なし＝下の通常移動/インタラクトへフォールスルー（mon は null）。
     }
   }
@@ -7179,12 +7442,16 @@ function moveOrInteract(nx: number, ny: number): boolean {
     } else {
       const cx = player.x + sdx * 2, cy = player.y + sdy * 2, [ox, oy] = sdx === 0 ? [1, 0] : [0, 1];
       const bar: [number, number][] = [[cx, cy], [cx + ox, cy + oy], [cx - ox, cy - oy]];
-      if (bar.some(([bx, by]) => f.monsters.some((m) => m.hp > 0 && m.x === bx && m.y === by))) { naginataSweep(sdx, sdy); return true; }
-      if (mon) { log("薙刀は懐（隣接）の敵を薙げない――退くか間合いを取れ。", "dim"); return false; } // 距離2に敵なし＋隣接は死角
+      if (bar.some(([bx, by]) => f.monsters.some((m) => m.hp > 0 && m.x === bx && m.y === by))) { inMelee(() => naginataSweep(sdx, sdy)); return true; }
+      if (mon) { // 距離2に敵なし＋隣接は死角。懐の（薙刀）があれば、隣接の敵1体を威力を落として斬れる
+        const adjMul = affixEffect(curMods(), "passive").closeSweepMul;
+        if (adjMul) { inMelee(() => naginataJab(mon, adjMul)); return true; }
+        log("薙刀は懐（隣接）の敵を薙げない――退くか間合いを取れ。", "dim"); return false;
+      }
       // 距離2に敵なし＝下の通常移動へフォールスルー（mon なし＝空きマス）
     }
   }
-  if (mon) { // 攻撃（確定命中・確定ダメージ＝力依存＋焦躁バフ＋位置取り補正）
+  if (mon) { inMelee(() => { // 攻撃（確定命中・確定ダメージ＝力依存＋焦躁バフ＋位置取り補正）。この中の撃破が「近接で倒した」
     const ch = world.current!;
     const pdx = Math.sign(nx - player.x), pdy = Math.sign(ny - player.y); // 攻撃方向（C 押し出し／E 貫きの向き）
     const lunge = lungeActive();
@@ -7198,7 +7465,9 @@ function moveOrInteract(nx: number, ny: number): boolean {
       hp = Math.min(maxHp(ch), hp + drained);
     }
     applyWeaponProc(ch, mon, dmg); // 発動効果つき武器（PR4）：薙ぎ/当て止め/裂傷/弱体（cleave は撃破時も余波）
-    if (mon.hp > 0 && hitR.crit) pushEnemy(mon, pdx, pdy); // C：会心の一撃のみ押し出し（踏み込みでは crit=false ＝発動しない）
+    meleeHitAffix(mon);                     // 銘（近接が当たった）
+    if (hitR.crit) meleeCritAffix(mon, dmg); // 銘（近接が会心だった）
+    if (mon.hp > 0 && hitR.crit) pushEnemy(mon, pdx, pdy, critPushCells()); // C：会心の一撃のみ押し出し（踏み込みでは crit=false ＝発動しない）
     if (hitR.crit && weaponIsSword(ch)) swordShockwave(mon); // ★剣専用：会心は隣接の他の敵もまとめて弾き飛ばす（v0.149.0）
     if (mon.hp <= 0) downOrKill(mon); // 撃破→ボスは討つ/鎮める、他は通常（手番末で処理）。押し出し/武器procで倒れても一度だけ
     else {
@@ -7211,6 +7480,7 @@ function moveOrInteract(nx: number, ny: number): boolean {
       }
     }
     if (lunge) { if (lungeArm === 1) lungeArm = 0; lungeThrough(mon, pdx, pdy); } // E：単発 arm を消費し、貫き移動を試みる（塞がりはその場攻撃）
+    });
     return true;
   }
 
@@ -7241,19 +7511,15 @@ function moveOrInteract(nx: number, ny: number): boolean {
     companion.x = player.x; companion.y = player.y;
     player = { x: nx, y: ny };
     sfx("move");
+    lastMoved = true;
     return true;
   }
 
   // 帰還の扉（v2）：踏むと一時帰還の確認へ（街⇔このフロアの往復チェックポイント）。
   if (f.returnDoor && f.returnDoor.x === nx && f.returnDoor.y === ny) { void returnViaDoor(); return true; }
 
-  // 回復ノード（v2）：踏むと一度だけ効く（効く余地が無ければ温存して素通り）。
-  const shr = f.shrines.find((s) => !s.used && s.x === nx && s.y === ny);
-  if (shr) useShrine(shr);
-
-  player = { x: nx, y: ny };
-  sfx("move");
-  onPlayerEnterHazard(); // 地形ハザード：進入時の即効果（業火＝即燃焼／毒沼＝毒付与／崩れ床＝軋み）。steppedOnHazard も立つ。
+  stepTo(nx, ny);
+  lastMoved = true;
 
   // 階段
   if (nx === f.stairsDown.x && ny === f.stairsDown.y) void stairsPrompt("down");
@@ -7431,7 +7697,7 @@ async function ascendWithRelic() {
   });
   if (r.pick === 2) {
     const relic = forgeItem("奉献の聖遺物", null, 0)!; // 抽選に出ない基（items.ts の granted）。装備へ書くのは equipItem だけ（G5）
-    const { prev } = equipItem(world, relic);
+    const { prev } = wear(relic);
     if (prev) (world.stashGear ??= []).push(prev); // 旧遺物は武具庫へ退避
     log("聖遺物を佩用した。深みの蝕みが、目に見えて和らぐ（遺物：静寂）。", "warn");
   } else {
@@ -8423,7 +8689,7 @@ async function manageBagGear(ch: Character, item: Item): Promise<boolean> {
     }
     const idx = (ch.gearBag ?? []).indexOf(item);
     if (idx < 0) return false;
-    const { ok, prev: cur } = equipItem(world, item);
+    const { ok, prev: cur } = wear(item);
     if (!ok) return false;
     ch.gearBag!.splice(idx, 1); // 荷物から取り出す（外した品を入れる前に＝容量の二重計上を避ける）
     sfx("equip");
@@ -8471,7 +8737,7 @@ async function swapSlot(ch: Character, slot: ItemSlot): Promise<boolean> {
   }
   if (i < matches.length) {
     const chosen = matches[i];
-    if (!equipItem(world, chosen.it).ok) return false;
+    if (!wear(chosen.it).ok) return false;
     bag.splice(chosen.idx, 1);
     if (cur) bag.push(cur);
     sfx("equip");
@@ -8479,7 +8745,7 @@ async function swapSlot(ch: Character, slot: ItemSlot): Promise<boolean> {
     if (chosen.it.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
   } else {
     if (!cur) return false;
-    unequipItem(world, slot); bag.push(cur);
+    doff(slot); bag.push(cur);
     sfx("equip");
     log(`${cur.name} を外して袋にしまった。${combat ? "――一手かけた。" : ""}`, "dim");
   }
@@ -9069,6 +9335,7 @@ function recordBestiary() {
 /** 移動入力の合流点（キー／スワイプ／D-pad）。8方向＋待機。mode と図モードの面倒を見る。 */
 function dirMove(dx: number, dy: number) {
   if (throwActive) { ensureAudio(); if (dx === 0 && dy === 0) confirmThrow(); else moveThrowAim(dx, dy); return; } // 投擲照準：方向でクロスヘア調整／中央で投げる
+  if (stepWaiter) { ensureAudio(); stepWaiter(dx, dy); return; } // 追いの一歩の入力待ち（busy の中）＝方向と待機だけを受ける
   if (busy || overlayEl.classList.contains("show")) return; // シート表示中は盤面を動かさない（街と同じ＝確認等の入れ子シート裏での誤操作・再入防止）
   ensureAudio();
   if (mode === "town" || mode === "interior") { if (dx === 0 && dy === 0) return; townAct(dx, dy); return; }

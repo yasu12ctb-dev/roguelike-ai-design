@@ -2,8 +2,9 @@
 // ★品の三要素「銘(affix) × 基(base) × 強化(+N)」。銘は数字を足さない（挙動を表す。G1）。数字を伸ばすのは強化だけ。
 //   値は fromTemplate で最終値に焼き込む＝progression.ts は無改修で波及する。
 // 未鑑定で出るのは、銘つきの品と名品だけ（G4）。未鑑定の品は装備できず（G5）、name は見えている部分だけの名前になっている（G6）。
-// 効果の適用は progression.ts（派生値）と web/main.ts（盤面）。銘の効き目の量と結線は 2b（gear-effects.ts）。ここは定義と抽選・鑑定・表示。
+// 効果の適用は progression.ts（派生値）と web/main.ts（盤面）。銘の効き目の量と発動源は gear-effects.ts の表（G10）。ここは定義と抽選・鑑定・表示。
 
+import { affixDesc } from "./gear-effects.ts";
 import type { Rng } from "./rng.ts";
 import type { Character, Item, ItemSlot } from "./types.ts";
 
@@ -43,7 +44,6 @@ const TEMPLATES: Template[] = [
   { slot: "weapon", name: "鋸刃刀",   minDepth: 7,  dmg: 2, proc: "rend" },   // 裂傷＝継続ダメ
   { slot: "weapon", name: "戦斧",     minDepth: 9,  dmg: 3, proc: "cleave" }, // 薙ぎ＝隣接にも余波
   { slot: "weapon", name: "鎖星",     minDepth: 12, dmg: 3, proc: "stun" },   // 当て止め（一定確率）
-  { slot: "weapon", name: "萎えの槍", minDepth: 15, dmg: 2, reach: 2, proc: "sap" }, // 槍（reach:2）＋弱体。dmg 3→2＝槍の−1ペナルティに整合（proc が補償）
   { slot: "weapon", name: "断界刃",   minDepth: 22, dmg: 4, proc: "cleave" }, // 深層の薙ぎ（大）
   // ── 武器クラス〈槍〉（reach:2・v0.124.0・2026-07-06 ユーザー承認）＝十字4方向・射程2・直線貫通・斜め不可・踏み込み不可。
   //    攻撃力は同深度の剣より −1 目安（間合いと地形のチョークで真価／開所では弱い＝剣との二択）。
@@ -70,9 +70,8 @@ const TEMPLATES: Template[] = [
   { slot: "armor",  name: "板金鎧",   minDepth: 17, reduce: 3 },
   { slot: "armor",  name: "全身鎧",   minDepth: 20, reduce: 4 },
   // 発動効果つき防具（2026-07-01）：防具に初の「挙動差」。被弾時に proc が発動（web 適用）。武器14種と対称に 9→14。
-  { slot: "armor",  name: "受けの鎧", minDepth: 5,  reduce: 1, proc: "block" },   // 受け＝一定確率で一撃を軽減
-  { slot: "armor",  name: "棘鎧",     minDepth: 8,  reduce: 2, proc: "barbs" },   // 棘＝近接被弾の一部を反射
-  { slot: "armor",  name: "清めの鎧", minDepth: 10, reduce: 2, proc: "cleanse" }, // 清め＝被弾ごとに深蝕を薄める
+  { slot: "armor",  name: "堅守の鎧", minDepth: 5,  reduce: 1, proc: "block" },   // 受け＝一定確率で一撃を軽減（旧名「受けの鎧」。銘「受けの」と名前がぶつかるので改名＝§10 の案 E）
+  // 銘と同じ働きの基（萎えの槍＝弱体／棘鎧＝棘／清めの鎧＝清め）は、銘「呪詛の」「棘の」「聖別の」へ寄せて外した（§10 の案 E・段階2b）。
   { slot: "armor",  name: "威圧の鎧", minDepth: 11, reduce: 2, proc: "daunt" },   // 威圧＝殴った敵を恐慌させる
   { slot: "armor",  name: "怯ませの鎧", minDepth: 13, reduce: 3, proc: "stagger" }, // 怯み＝殴った敵を鈍化させる
   // 遺物（パッシブ：8効果＝calm/reason/greed/might/vigor/ward/fortune/mending）
@@ -133,7 +132,7 @@ export function artifactBaseNames(slot?: ItemSlot): string[] {
 
 // ---------- 銘(affix)＝挙動 ----------
 // 銘は数字を足さない（G1）。攻撃・軽減・持てる量は、基と強化だけで決まる。銘が持つ数は、蝕の銘の「装備中の深蝕」だけ。
-// 表は名前・類・対象・出はじめ・重みまで。効き目の量と発動源は 2b（gear-effects.ts）が持つ＝2a の時点では名前だけで挙動は無い。
+// 表は名前・類・対象・出はじめ・重みまで。効き目の量と発動源は gear-effects.ts の表が持つ（キーは1対1。src/item-check.ts が照合する）。
 // 重みは 恵 6・浄 3・蝕 2（docs/stage-2-items-design.md §9.3・§10 の案 A）。「不動の」は段階2では作らない（案 B）。
 type AffixClass = "boon" | "corrupt" | "warding";
 // 武器クラス（挙動が根本から違う三択＝剣／槍〔reach:2〕／薙刀〔sweep〕）。ボスの早期解禁ゲートと、銘の対象に使う。
@@ -141,7 +140,7 @@ export type WeaponClass = "melee" | "reach" | "sweep";
 export interface Affix {
   key: string; name: string; klass: AffixClass; slots: ItemSlot[]; minDepth: number; weight: number;
   classes?: WeaponClass[]; // 武器の種類の限定（未設定＝どの武器にも付く）
-  exposureAdd?: number;    // 蝕の銘＝装備中の毎ターン深蝕
+  exposureAdd?: number;    // 蝕の銘＝品の深蝕の数字（exposurePerTurn）へ足す量。課すのは下り階段を降りるとき（設計書 §9.3）
 }
 const BOON = 6, WARD = 3, CORRUPT = 2;
 export const AFFIXES: Affix[] = [
@@ -492,13 +491,15 @@ const PROC_DESC: Record<NonNullable<Item["proc"]>, string> = {
   arc: "雷撃（別の敵へ連鎖・遠距離）", blast: "炎の範囲（半径2）", pierce: "貫通（直線の奥も打つ）", freeze: "凍結（範囲を無力化）", drain: "吸命（与ダメを回復）",
   reflectall: "反射結界（近接も遠距離も返す）", negate: "無効化（確率で一撃を0に）", hasten: "疾風（進入時ヘイスト）", adapt: "深淵順応（深蝕を大幅軽減）", purge: "浄化（被弾で深蝕を強く祓う）",
 };
-/** 効果の説明（鑑定済み前提）。銘の挙動の説明は 2b で足す（2a の銘は名前だけ）。 */
+/** 効果の説明（鑑定済み前提）。銘つきの品は、銘の挙動の一行を足す（未鑑定の品は visiblePart が銘を伏せるので、ここへは銘が来ない。G6）。 */
 export function itemPower(it: Item): string {
   let s: string;
   if (it.slot === "weapon") s = `攻＋${it.dmg ?? 0}${it.reach && it.reach >= 2 ? "・十字2マス貫通（斜め・踏み込み不可）" : ""}${it.sweep ? "・薙ぎ払い（2マス先の横3マスを薙ぐ・十字4方向・隣接は死角）" : ""}${it.proc ? `・${PROC_DESC[it.proc] ?? "発動効果"}` : ""}`;
   else if (it.slot === "armor") s = `被ダメ−${it.reduce ?? 0}${it.proc ? `・${PROC_DESC[it.proc] ?? "発動効果"}` : ""}`;
   else if (it.slot === "bag") s = `持てる量＋${it.capacity ?? 0}`;
   else s = (it.relic && RELIC_DESC[it.relic]) || "遺物";
+  const ad = affixDesc(it.affix);
+  if (ad) s += `・${ad}`;
   if (it.exposurePerTurn) s += it.exposurePerTurn > 0 ? "・装備中わずかに深蝕＋" : "・装備中わずかに深蝕−";
   return s;
 }

@@ -132,7 +132,7 @@ export interface Item {
   capacity?: number;        // 鞄：持ち物の枠+（持ち物システム Phase2）
   reach?: number;           // 武器：射程（槍=2＝十字4方向・射程2・直線貫通・斜め攻撃不可・踏み込み不可。未設定=1＝8方向隣接の剣）。基テンプレ由来＝銘/+N と独立
   sweep?: boolean;          // 武器：薙刀＝距離2の横3マスバー（v0.150.0＝十字4方向・中央100%/肩80%・隣接は死角＝斬れない・踏み込み不可・会心で押し出し+stagger）。基テンプレ由来＝銘/+N と独立
-  exposurePerTurn?: number; // 装備中の毎ターン深蝕（蝕=正／浄=負／異物の副作用）
+  exposurePerTurn?: number; // 装備の深蝕の数字（蝕=正／浄=負／異物の副作用）。名前は昔のまま。課すのは下り階段を降りるときで、3枠の合計 ×10 ×心の係数（web/main.ts stairsPrompt）。合計が0以下なら何もしない
   unidentified?: boolean;   // 未鑑定＝鑑定するまで装備できない（段階2）。未鑑定の間、name は見えている部分だけの名前
   // 品の形（段階2・docs/stage-2-items-design.md §2.1）。数字と挙動の旗は（基または名品・銘・強化）の3つから forgeItem が決める。
   baseName: string;         // 基(base)の名（例 "長剣"）。名品は名品の名前

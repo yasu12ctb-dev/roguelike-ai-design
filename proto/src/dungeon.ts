@@ -963,7 +963,8 @@ export function genRaidField(seed: number, scale: "small" | "medium" | "large", 
 
 // ---------- モンスターのターン（テレグラフ＝予告 → 実行の2段：4-11A） ----------
 interface MonsterHit { monster: Monster; dmg: number; target: "player" | "companion"; effect?: "poison" | "heavy" | "curse" | "charge"; tx?: number; ty?: number; } // tx/ty=被弾マス（街防衛戦で複数味方の誰が撃たれたかを web 側が特定するため。dive/golden では未使用）
-interface Resolution { hits: MonsterHit[]; dodges: Monster[]; }
+/** dodgedMelee＝見切った攻撃の中に、遠隔でないもの（通常の近接・突進・溜めの大技。射手が隣で噛む一撃も近接）があったか。 */
+interface Resolution { hits: MonsterHit[]; dodges: Monster[]; dodgedMelee: boolean; }
 /** 相棒の一手の結果（プレイヤー手番末に解決）。 */
 interface CompanionResolution { hit: Monster | null; dmg: number; }
 
@@ -1290,6 +1291,7 @@ export function resolveMonsters(f: Floor, player: Pos, companion?: CompanionEnti
   const friends: CompanionEntity[] = [...(comp ? [comp] : []), ...(allies ?? []).filter((a) => a.hp > 0)];
   const hits: MonsterHit[] = [];
   const dodges: Monster[] = [];
+  let dodgedMelee = false;
   for (const m of f.monsters) {
     if (m.hp <= 0 || !m.intent) continue;
     if (m.intent.type === "attack") {
@@ -1328,14 +1330,14 @@ export function resolveMonsters(f: Floor, player: Pos, companion?: CompanionEnti
         else if (m.kind.ability === "venom" && onPlayer) hit.effect = "poison"; // 毒はプレイヤーのみ（相棒に毒tickの器が無い）
         else if (m.kind.ability === "curse" && onPlayer) hit.effect = "curse"; // 深蝕の上塗り（プレイヤーのみ・深淵帯 minDepth>50＝golden 不変）
         hits.push(hit);
-      } else dodges.push(m); // 予告マスから退いた＝見切り
+      } else { dodges.push(m); if (m.intent.ranged !== true) dodgedMelee = true; } // 予告マスから退いた＝見切り（遠隔の狙撃は、近接の空振りに数えない）
     } else if (m.intent.type === "move") {
       const { x, y } = m.intent;
       if (tileAt(f, x, y) === 1 && !(x === player.x && y === player.y) && !occupiedBy(f, x, y, m, friends)) { m.x = x; m.y = y; }
     }
     m.intent = null;
   }
-  return { hits, dodges };
+  return { hits, dodges, dodgedMelee };
 }
 
 /** 相棒の次手を予告（@に追従し、隣接した覚醒敵を討つ）。
