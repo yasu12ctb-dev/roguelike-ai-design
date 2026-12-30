@@ -390,12 +390,12 @@ const DRY = { "src/save-format.ts （関数の外） 型": 1, "src/web/main.ts s
 ok(same(dryAt, DRY), `D5 dryFloors の出現が表と違う: ${JSON.stringify(dryAt)}`);
 // D6：階の記憶を作り直すのは resetFloorMemory だけ（数も必ず一緒に決まる）
 // ---------- 段階2（2a）G5：装備へ書くのは armory.ts だけ。未鑑定の旗を立てるのは抽選だけ・下ろすのは鑑定だけ ----------
-// 名前から品を作り直す（itemByName）のは、先代の武器を読むだけの2か所と、旧い記録の穴埋めと、検査だけ（亡骸の品は、実物を移す。G15）。試験用の入口は forgeItem だけを使う
+// 名前から品を作り直す（itemByName）のは、先代の武器の種類を読むだけの1か所と、旧い記録の穴埋めと、検査だけ（亡骸の品は、実物を移す。G15）。試験用の入口は forgeItem だけを使う
 // ＝「長剣+1」のような合成名を渡しても、強化つきの品を作れない（強化は引数で渡す）。
 const BYNAMES = {
   "src/item-check.ts （関数の外）": 2,            // 検査（合成名の往復一致・未知の名前は null）
   "src/items.ts backfillWeaponClass": 1,         // 旧い記録の品に、基の間合い・薙ぎを引き当てる（baseName が無いときだけ）
-  "src/web/main.ts smithLore": 1, "src/web/main.ts foreWeaponClass": 1, // 先代の武器の話と種類（読むだけ。作った品は捨てる）。亡骸の品の経路には無い（G15）
+  "src/web/main.ts foreWeaponClass": 1, // 先代の武器の種類（読むだけ。作った品は捨てる）。亡骸の品の経路には無い（G15）
 };
 ok(same(byNames, BYNAMES), `G7 名前から品を作り直す箇所が表と違う: ${JSON.stringify(byNames)}`);
 const EQUIPS = {
@@ -477,7 +477,7 @@ const HEIR_CALLS = {
   "src/armory.ts markLordSlain engrave": 1, "src/web/main.ts lordSlain markLordSlain": 1,
   "src/armory.ts guardView heirloomOpen": 1, "src/armory.ts takeHeirloom heirloomOpen": 1, "src/armory.ts takeHeirloom takeHeirAll": 1,
   "src/web/main.ts setupEchoBoard heirloomOpen": 1, "src/web/main.ts pickFloorEcho heirloomOpen": 1, // 守り手の残響を置く条件
-  "src/web/main.ts showPeek guardView": 1, "src/web/main.ts draw guardView": 1, "src/web/main.ts plainFloor guardView": 1, "src/web/main.ts moveOrInteract guardView": 1, "src/web/main.ts echoGuardTake guardView": 1, // 覗く・描く・追いの一歩・踏む・取る入口
+  "src/web/main.ts showPeek guardView": 2, "src/web/main.ts smithLore heirloomOpen": 1, "src/web/main.ts draw guardView": 1, "src/web/main.ts plainFloor guardView": 1, "src/web/main.ts moveOrInteract guardView": 1, "src/web/main.ts echoGuardTake guardView": 1, // 覗く・描く・追いの一歩・踏む・取る入口
   "src/web/main.ts （関数の外） guardView": 1, // 試験用の echoBoard
   "src/web/main.ts reclaimHeirloom heirloomOpen": 1, "src/web/main.ts reclaimHeirloom guardView": 1, "src/web/main.ts reclaimHeirloom takeHeirloom": 1, // 窓に出すか・確定の区間（眠る番人がいたか・受け取り）
   "src/web/main.ts echoGuardTake reclaimHeirloom": 1, "src/web/main.ts inheritFrom reclaimHeirloom": 1, // 2つの入口（マス・亡骸の場面）
@@ -489,7 +489,7 @@ const ECHO_BOARD = {
   "src/armory.ts guardView 盤面のloot": 1, "src/armory.ts guardView { loot }": 1, "src/armory.ts guardView { ward }": 1, "src/armory.ts guardView ward.awake": 1,
   "src/web/main.ts setupEchoBoard 盤面のloot（書く）": 1, "src/web/main.ts setupEchoBoard 盤面のward（書く）": 1,   // 残響を置く
   "src/web/main.ts echoGuardTake 盤面のward": 4, "src/web/main.ts echoGuardTake ward.awake（書く）": 1,             // 番人を目覚めさせる確定の区間（位置と awake）
-  "src/web/main.ts showPeek 導いたloot": 2, "src/web/main.ts draw 導いたloot": 2, "src/web/main.ts plainFloor 導いたloot": 1, "src/web/main.ts moveOrInteract 導いたloot": 2, "src/web/main.ts echoGuardTake 導いたloot": 1,
+  "src/web/main.ts showPeek 導いたloot": 2, "src/web/main.ts echoPeekLine 導いたloot": 1, "src/web/main.ts draw 導いたloot": 2, "src/web/main.ts plainFloor 導いたloot": 1, "src/web/main.ts moveOrInteract 導いたloot": 2, "src/web/main.ts echoGuardTake 導いたloot": 1,
   "src/web/main.ts （関数の外） 盤面のloot": 3, "src/web/main.ts （関数の外） 導いたloot": 1, "src/web/main.ts （関数の外） 盤面のward": 6, "src/web/main.ts （関数の外） ward.awake": 2, // 試験用の echoBoard
 };
 ok(same(echoBoardAt, ECHO_BOARD), `G19 守り手の残響の盤面を直接読み書きする箇所が表と違う: ${JSON.stringify(echoBoardAt)}`);

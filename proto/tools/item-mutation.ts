@@ -191,6 +191,16 @@ const MUTS: Mut[] = [
   { id: "G19-k", what: "試験用の入口が、名前だけを持たせる", run: E2C, expect: /❌ .*⑦/, edits: [[M, "  return it ? { heirlooms: [it] } : {};", "  return it ? {} : {};"]] },
   { id: "G19-l", what: "試験用の echoBoard の taken を、盤面から読む", run: E2C, expect: /❌ .*⑦/, edits: [[M, "taken: !g.loot }", "taken: !!(e.loot as { taken?: boolean }).taken }"]] },
   { id: "G19-m", what: "崩れ落ちた一行を、番人がいなくても出す", run: E2H, args: ["--only=盤面〈"], expect: /❌ .*崩れ落ちた一行は、眠る番人がいて/, edits: [[M, "const sleeper = !!guardView(world, floor?.echo?.fossilId === fossil.id ? floor.echo : null).sleeper;", "const sleeper = true;"]] },
+  // --- #434 の検収の指摘（満杯で装備・番人の案内・鍛冶の話）---
+  { id: "P434-a", what: "満杯で装備したとき、外す品の名を出さない（「これを見送る」に戻す）", run: E2H, args: ["--only=満杯で装備 "], expect: /❌ 満杯で装備 .*: どの選択肢も、外した/, edits: [[M, "how === \"wear\" ? item : null)", "null)"]] },
+  { id: "P434-b", what: "拾い物の窓が、満杯でも「荷物へ」と言う", run: E2H, args: ["--only=満杯で装備 "], expect: /❌ 満杯で装備 .*: 装備の選択肢が/, edits: [[M, "const fits = !cur || packFits(", "const fits = true || packFits("]] },
+  { id: "P434-c", what: "ふつうの拾い物だけ、外す品の名を出さない", run: E2H, args: ["--only=満杯で装備 拾い物"], expect: /❌ 満杯で装備 拾い物.*: どの選択肢も、外した/, edits: [[M, "await gearBagPush(cur, false, item);", "await gearBagPush(cur);"]] },
+  { id: "P434-d", what: "置いていくと答えても、外した品を荷物へ入れる", run: E2H, args: ["--only=満杯で装備 "], expect: /❌ 満杯で装備 .*置いていく: .*どこにも無い/, edits: [[M, "if (cur) putInBag(ch, cur, room); }", "if (cur) stowGear(world, cur); }"]] },
+  { id: "P434-e", what: "マスの案内が、眠る番人を見ない（いつも居ると言う）", run: E2H, args: ["--only=案内"], expect: /❌ 案内〈番人 (目覚め|なし)・鎮めていない〉: マスを覗いた文/, edits: [[M, "guardWords(f.echo!.fossilId, !!guard.sleeper).spot", "guardWords(f.echo!.fossilId, true).spot"]] },
+  { id: "P434-f", what: "窓と選択肢が、眠る番人を見ない（いつも居ると言う）", run: E2H, args: ["--only=案内"], expect: /❌ 案内〈番人 (目覚め|なし)・鎮めていない〉: 窓と選択肢/, edits: [[M, "guardWords(fossil.id, !!guard.sleeper)", "guardWords(fossil.id, true)"]] },
+  { id: "P434-g", what: "亡骸を覗いた文が、いつも番人が眠ると言う", run: E2H, args: ["--only=案内"], expect: /❌ 案内〈番人 (目覚め|なし).*: 亡骸を覗いた文/, edits: [[M, "      : guard.sleeper ? \"守り手", "      : true ? \"守り手"]] },
+  { id: "P434-h", what: "案内が、鎮魂の記録を見ない", run: E2H, args: ["--only=案内"], expect: /❌ 案内〈番人 眠り・鎮めた〉: 窓と選択肢/, edits: [[M, "const calm = !!f?.interventions.some((iv) => iv.type === \"requiem\");", "const calm = false;"]] },
+  { id: "P434-i", what: "鍛冶の話を、名前が読めるかで決める", run: E2H, args: ["--only=鍛冶の話"], expect: /❌ 鍛冶の話〈もう取り戻した〉/, edits: [[M, "const reclaimable = !!anc && heirloomOpen(world, anc.id);", "const reclaimable = !!ancWeapon && !!itemByName(ancWeapon);"]] },
   { id: "G17-d", what: "鎮めた・名を呼んだときにも来歴を付ける", run: E2H, args: ["--only=主を"], expect: /❌ 主を(鎮める|名を呼ぶ): 来歴も刻銘も付かない/, edits: [[M, "  log(\"主を越えた。\", \"cue\");\n", "  log(\"主を越えた。\", \"cue\"); lordSlain(mon);\n"]] },
   { id: "G20-b", what: "図鑑へ、保存に成功したときだけ記録する（鑑定した時点と、保存の直前の記録を外す）", run: E2R, args: ["--only=保存に失敗"], expect: /❌ 鑑定 → 保存に失敗 → 売る/, edits: [[A, "  const done = identify(item);\n  recordArmory(world);", "  const done = identify(item);"], [M, "  recordArmory(world); // 武具図鑑の取りこぼし", "  // 武具図鑑の取りこぼし"]] },
 

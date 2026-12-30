@@ -424,10 +424,12 @@ function setPeek(name: string, sub: string): void {
   peekTimer = setTimeout(hidePeek, 4000);
 }
 /** 最期の残響（RFC・P1）：残響の1行 peek 文（形＋風化＋濁り）。予兆＝可読性 4-11A。 */
-function echoPeekLine(e: Echo): string {
+function echoPeekLine(e: Echo, guard: ReturnType<typeof guardView>): string {
   const base = e.kind === "calm" ? "静穏の残響――この周り（2マス）では、装備が滲ませる深蝕の澱みが凪ぐ。鎮めれば安らぐ。"
     : e.kind === "will" ? "遺言の残響――踏み込めば、遺した言葉と、最後の腕前が一度だけ届く。"
-    : e.kind === "guard" ? "守り手の残響――近くに、先代が守り抜いた遺品と、それを守る番人が眠る。鎮めれば静かに、鎮めねば番人が起きる。"
+    : e.kind === "guard" ? (!guard.loot ? "守り手の残響――守り抜かれた遺品は、もうここには無い。"
+      : guard.sleeper ? "守り手の残響――近くに、先代が守り抜いた遺品と、それを守る番人が眠る。鎮めれば静かに、鎮めねば番人が起きる。"
+      : "守り手の残響――近くに、先代が守り抜いた遺品がある。守って眠る番人は、いない。")
     : e.kind === "curse" ? "呪詛の残響――蝕の霧と、迷宮を呪った先代の怨念の影が澱む。討てば戦利品、鎮めれば晴れる。"
     : "残響が、静かに漂っている。";
   const w = e.stage === "alien" ? "　もはや面影は薄い。" : e.stage === "twisting" ? "　少しずつ、歪みはじめている。" : "";
@@ -674,14 +676,14 @@ function showPeek(x: number, y: number): void {
     if (f.echo && f.echo.x === x && f.echo.y === y) {
       const wf = world.fossils.find((ff) => ff.id === f.echo!.fossilId);
       const e = wf ? computeEcho(wf, worldTime(world)) : null;
-      if (wf && e) { const bn = echoBondNote(wf); const mf = echoMannerFlavor(wf); setPeek(`†　${wf.origin.name}の残響${echoBondTag(wf)}`, (bn ? bn + "　" : "") + echoPeekLine(e) + (mf ? "　" + mf : "")); return; } // P2-D：deathManner 第二形容を下層に
+      if (wf && e) { const bn = echoBondNote(wf); const mf = echoMannerFlavor(wf); setPeek(`†　${wf.origin.name}の残響${echoBondTag(wf)}`, (bn ? bn + "　" : "") + echoPeekLine(e, guardView(world, f.echo)) + (mf ? "　" + mf : "")); return; } // P2-D：deathManner 第二形容を下層に
     }
     setPeek("†　化石", fe.resolved ? "鎮まった亡骸。もう語らない。" : "何者かの亡骸が層に眠る。踏み込めば対面する。"); return;
   }
   // 最期の残響・守り手（RFC・P1-B）：遺品マス／眠る番人の peek。
   const guard = guardView(world, f.echo);
-  if (vis && guard.loot?.x === x && guard.loot.y === y) { setPeek("遺　守り手の遺品", "先代が守り抜いた品。鎮めた亡骸なら静かに、鎮めていなければ番人が目覚める。"); return; }
-  if (vis && guard.sleeper?.x === x && guard.sleeper.y === y) { setPeek("番　眠りの番人", "遺品を守る者。まだ眠っている。鎮めずに遺品を奪えば、目を覚ます。"); return; }
+  if (vis && guard.loot?.x === x && guard.loot.y === y) { setPeek("遺　守り手の遺品", guardWords(f.echo!.fossilId, !!guard.sleeper).spot); return; }
+  if (vis && guard.sleeper?.x === x && guard.sleeper.y === y) { setPeek("番　眠りの番人", guardWords(f.echo!.fossilId, true).sleeper); return; }
   const ce = vis ? f.chests.find((c) => c.x === x && c.y === y) : undefined;
   if (ce) { setPeek("▭　宝箱", ce.opened ? "開け放たれている。中は空だ。" : "閉じたままの箱。罠のこともある。"); return; }
   // ノード・地形（泉/安/扉/階段は draw() が記憶描画する＝視界外でも答えてよい）。
@@ -1124,7 +1126,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     else if (which === "homeDeposit") void homeDeposit(); else if (which === "homeView") void homeView(); else if (which === "oddmentsBuy") void oddmentsBuy();
     else if (which === "homeWithdraw") void homeWithdraw(); else if (which === "guild") void questBoard(); else if (which === "tavern") void questBoard("tavern"); else if (which === "events") void eventsScreen();
     else if (which === "surface") void surfaceReturn(); else if (which === "retire") void retireFlow(); // 名品と依頼の E2E（2c）：どれも本体の入口そのもの
-    else if (which === "door") void returnViaDoor(); else if (which === "archive") { enterBuilding("archive"); void talkKeeper(); } else return false; // 亡骸の遺品と図鑑の E2E（2d）
+    else if (which === "door") void returnViaDoor(); else if (which === "archive") { enterBuilding("archive"); void talkKeeper(); } else if (which === "smithLore") void smithLore(); else return false; // 亡骸の遺品と図鑑の E2E（2d）
     return true;
   },
   idSeed: (n: number) => { rng = makeRng(n >>> 0); return true; }, // 棚の抽選を再現できるように、画面側の乱数の種を固定する
@@ -2284,14 +2286,14 @@ async function smithLore() {
   const ch = world.current!;
   const anc = ch.lineage?.ancestorFossilId ? world.fossils.find((f) => f.id === ch.lineage.ancestorFossilId) : undefined;
   const ancWeapon = anc?.origin.gearTags?.[0];
-  const reclaimable = ancWeapon ? itemByName(ancWeapon) : null;
+  const reclaimable = !!anc && heirloomOpen(world, anc.id); // 名前（gearTags）は、品が無くなっても残る。取り戻せるかは、受け取りと同じ判定で言う（G19）
   const hint = !anc
     ? "「お前さんは、誰の得物も継いじゃいない。まあ、いずれ誰かの刻印を背負う日も来るさ」。"
     : reclaimable
       ? `「お前の血筋――${anc.origin.name} が握っていたのは《${ancWeapon}》だ。その亡骸に出会い、遺志を継げば、得物ごと取り戻せる」。`
-      : `「${anc.origin.name} の得物は《${ancWeapon}》。ありゃ既製の品じゃない……奪い返せるかは、お前次第だ」。`;
+      : `「お前の血筋――${anc.origin.name} の得物は《${ancWeapon}》だったな。……あの亡骸のもとに、もうお前が受け取れる得物は無い。儂が覚えているだけさ」。`;
   await sheet({
-    text: `鍛冶ヴァロは炉の火を見つめる。\n「斃れた探索者の得物には、持ち主の念が刻まれる。地に還っても、刃はあるじを忘れんのさ。\nその亡骸に出会い、遺志を〈継げ〉ば――得物は、また血の中へ戻ってくる」。\n\n${hint}`,
+    text: `鍛冶ヴァロは炉の火を見つめる。\n「斃れた探索者の得物には、持ち主の念が刻まれる。地に還っても、刃はあるじを忘れんのさ${anc && !reclaimable ? "" : "。\nその亡骸に出会い、遺志を〈継げ〉ば――得物は、また血の中へ戻ってくる"}」。\n\n${hint}`,
     meta: "武具屋 ── 先代の刻印武器（4-11E）", options: ["うなずく"],
   });
   busy = false;
@@ -6586,7 +6588,7 @@ async function equipPrompt(item: Item, queued = false) {
   const how = await askTake(ch, item);
   if (how === "wear" && wear(item).ok) {
     logWorn(item);
-    if (cur) await gearBagPush(cur); // 外した今の装備は袋へ（消失しない。満杯なら捨てる物を選ばせる）
+    if (cur) await gearBagPush(cur, false, item); // 外した今の装備は袋へ（満杯なら、何を置くかを、品の名を出して選ばせる）
   } else if (how !== "leave") { // 装備を断られた品（未鑑定）も、消さずに荷物へ回す
     await gearBagPush(item, queued);
   }
@@ -6604,11 +6606,14 @@ async function askTake(ch: Character, item: Item): Promise<"wear" | "stow" | "le
   const wearable = canEquip(item);
   const head = `${item.name} を手にした。（${visiblePower(item)}）${historyBlock(item)}`;
   const stow = wearable ? "荷物にしまう（街/行商人で売る）" : "荷物にしまう（鑑定すれば身につけられる）";
+  // 外す品が荷物に入らないなら、「荷物へ」とは言わない（容量は、着けたあとの姿で量る＝鞄の持ち替えもあるため）。
+  const fits = !cur || packFits({ ...ch, equipment: { ...ch.equipment, [item.slot]: item } }, cur);
+  const wearIt = !cur ? "装備する" : fits ? `装備する（今の${SLOT_LABEL[item.slot]}は荷物へ）` : `装備する（荷物がいっぱい。外す「${cur.name}」をどうするかは次に選ぶ）`;
   const r0 = await sheet({
     text: head + (cur ? `\n今の${SLOT_LABEL[item.slot]}：${visibleLabel(cur)}` : ""),
     meta: `${SLOT_LABEL[item.slot]} ── 拾い物（荷物 ${packUsed(ch)}/${packCapacity(ch)}）`,
     options: wearable
-      ? [cur ? `装備する（今の${SLOT_LABEL[item.slot]}は荷物へ）` : "装備する", stow, "見送る（置いていく）"]
+      ? [wearIt, stow, "見送る（置いていく）"]
       : [stow, "見送る（置いていく）"],
   });
   return (["wear", "stow", "leave"] as const)[(wearable ? r0.pick : r0.pick + 1) - 1] ?? "leave";
@@ -6629,23 +6634,29 @@ function dedupeGearBag(ch: Character): void {
 
 /** 拾った装備を袋へ。満杯なら入れ替え（古いものを置いていく）か見送りを選ばせる。
  *  窓を全部閉じてから、置く・入れる（・主の名品の印）を、await を挟まずに行う（設計書 §3.3・§7）。 */
-async function gearBagPush(item: Item, queued = false): Promise<void> {
+async function gearBagPush(item: Item, queued = false, worn: Item | null = null): Promise<void> {
   const ch = world.current!;
   // 主の名品は、受け取りの直前にもう一度、世界の印を確かめる（§4.0）。もう受け取っていれば、何も書かずに終える。
   // 待ち行列の品にだけ行う＝外した装備や亡骸から取り戻した品を、ここで消さない。
   const taken = () => queued && isLordUnique(item.unique) && !lordGiftOpen(world, item.unique!);
-  const room = await askRoom(ch, item);
+  const room = await askRoom(ch, item, worn);
   if (room.ok && taken()) return;
   putInBag(ch, item, room);
 }
 /** 荷物へ入れる余地。ok=false＝見送る。drop＝入れ替えで置く品。 */
 type Room = { ok: boolean; drop: Item | null };
-/** 荷物に入るかを見て、満杯なら入れ替えの窓を開く。何を選んだかを返すだけで、世界には何も書かない（設計書 §3.3）。 */
-async function askRoom(ch: Character, item: Item): Promise<Room> {
+/** 荷物に入るかを見て、満杯なら入れ替えの窓を開く。何を選んだかを返すだけで、世界には何も書かない（設計書 §3.3）。
+ *  worn＝item が「worn を装備して外した品」のとき。直前の窓の主役は worn なので、「これ」と言わず、着ける品と外す品の名を出す。 */
+async function askRoom(ch: Character, item: Item, worn: Item | null = null): Promise<Room> {
   if (!packFits(ch, item)) { // 荷物（武具＋消耗品）が満杯＝何かを置くか見送る
     const swaps = (ch.gearBag ?? []).filter((g) => packFitsAfterDrop(ch, g, item)); // 置いても枠が空かない品（天秤の皿の品）は出さない
-    const r = await sheet({
-      text: `荷物がいっぱいだ（${packUsed(ch)}/${packCapacity(ch)}）。\n武具を置いて、これを入れるか？（薬を減らすなら持ち物から）`,
+    const full = `荷物がいっぱいだ（${packUsed(ch)}/${packCapacity(ch)}）。`;
+    const r = await sheet(worn ? {
+      text: `${full}\n装備する：${visibleLabel(worn)}\n外す：${visibleLabel(item)}\n外す「${item.name}」を荷物に入れるには、荷物の武具を1つ置いていくしかない。置いた品は戻らない。`,
+      meta: "荷物 ── 満杯（外す装備の行き先）",
+      options: [...swaps.map((g) => `荷物の「${visibleLabel(g)}」を置き、外した「${item.name}」を荷物に入れる`), `外した「${item.name}」を置いていく（失う）`],
+    } : {
+      text: `${full}\n武具を置いて、これを入れるか？（薬を減らすなら持ち物から）`,
       meta: "荷物 ── 満杯",
       options: [...swaps.map((g) => `「${visibleLabel(g)}」を置いて入れ替える`), "これを見送る"],
     });
@@ -6677,7 +6688,7 @@ async function reclaimHeirloom(fossil: Fossil, commit: (sleeper: boolean) => voi
   const how = await askTake(ch, item);
   const cur = ch.equipment[item.slot];
   const toBag = how === "wear" ? cur : how === "stow" ? item : null; // 荷物へ入るのは、外す今の装備か、受け取る品
-  const room: Room = toBag ? await askRoom(ch, toBag) : { ok: true, drop: null };
+  const room: Room = toBag ? await askRoom(ch, toBag, how === "wear" ? item : null) : { ok: true, drop: null };
   const accept = how === "wear" || (how === "stow" && room.ok);
   // ── ここから先は await を挟まない ──
   const sleeper = !!guardView(world, floor?.echo?.fossilId === fossil.id ? floor.echo : null).sleeper;
@@ -7862,22 +7873,34 @@ async function maybeMerchantEncounter(): Promise<boolean> {
 }
 
 // ---------- 化石との対面（再発見 → 干渉） ----------
+/** 守り手の遺品のマスの案内（覗いた文・窓・選択肢）。眠る番人がいるか（guardView の sleeper）と、鎮魂の記録の有無だけで決める＝起きない目覚めを予告しない。 */
+function guardWords(fossilId: string, sleeper: boolean): { spot: string; sleeper: string; text: string; take: string } {
+  const f = world.fossils.find((x) => x.id === fossilId), name = f?.origin.name ?? "先代";
+  const calm = !!f?.interventions.some((iv) => iv.type === "requiem");
+  const none = "守って眠る番人は、いない。";
+  return {
+    spot: "先代が守り抜いた品。" + (calm ? "亡骸は鎮めてある。静かに受け取れる。" : sleeper ? "鎮めずに奪えば、眠る番人が目を覚ます。" : none),
+    sleeper: "遺品を守る者。まだ眠っている。" + (calm ? "亡骸は鎮めてある。もう抗わない。" : "鎮めずに遺品を奪えば、目を覚ます。"),
+    text: calm ? `${name}の遺品が、静かに横たわっている。すでに鎮めた亡骸だ${sleeper ? "――番人は、もう抗わない。" : "。"}`
+      : sleeper ? `${name}の遺品を、眠る番人が守っている。鎮めずに奪えば、番人は目を覚ますだろう。` : `${name}の遺品が、横たわっている。${none}`,
+    take: calm ? "静かに受け取る" : sleeper ? "奪う（番人が目を覚ます）" : "受け取る",
+  };
+}
 /** 最期の残響・守り手（RFC・P1-B）：遺品マスの取得。鎮魂済みなら静かに受け取り番人は崩れ、未鎮魂なら奪取で番人が覚醒する。inherit 記録で一度きり。 */
 async function echoGuardTake(): Promise<void> {
-  if (busy || !floor?.echo || !guardView(world, floor.echo).loot || !world.current) return;
-  const echo = floor.echo;
+  if (busy || !floor?.echo || !world.current) return;
+  const echo = floor.echo, guard = guardView(world, echo);
+  if (!guard.loot) return;
   const fossil = world.fossils.find((f) => f.id === echo.fossilId);
   if (!fossil) return;
   busy = true;
   sfx("ui");
   const requiemed = fossil.interventions.some((iv) => iv.type === "requiem");
-  const name = fossil.origin.name;
+  const name = fossil.origin.name, words = guardWords(fossil.id, !!guard.sleeper);
   const bondPre = echoBondNote(fossil) ? echoBondNote(fossil) + "\n" : ""; // P2-A：相棒/縁者なら認識の一文を前置
   const r = await sheet({
-    text: bondPre + (requiemed
-      ? `${name}の遺品が、静かに横たわっている。すでに鎮めた亡骸だ――番人は、もう抗わない。`
-      : `${name}の遺品を、眠る番人が守っている。鎮めずに奪えば、番人は目を覚ますだろう。`),
-    meta: "守り手の残響", options: requiemed ? ["静かに受け取る", "やめておく"] : ["奪う（番人が目を覚ます）", "やめておく"],
+    text: bondPre + words.text,
+    meta: "守り手の残響", options: [words.take, "やめておく"],
   });
   if (r.pick === 2) { busy = false; return; } // やめる＝非消費・非手番
   const alien = computeVariation(fossil, worldTime(world)).stage === "alien"; // P2-C：放置で歪む＝歪んだ番人。★継承の記録（takeHeirloom の中）はクロックを巻き戻すので、その前に判定する。
