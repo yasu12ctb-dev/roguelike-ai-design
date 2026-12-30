@@ -149,6 +149,14 @@ const MUTS: Mut[] = [
   { id: "G21-l", what: "代替わりで、受け取りの印を消す", run: MULTI, expect: /④ 受け取りの印が消えた/, edits: [[W, "  world.generation += 1;\n  world.current = null;\n  // 依頼（回収業", "  world.generation += 1; world.lordGifts = [];\n  world.current = null;\n  // 依頼（回収業"]] },
   { id: "G14-j", what: "行商の天秤が、鑑定済みの品も数えない", run: ITEM, expect: /❌ 天秤：未鑑定の品を1つだけ数えない/, edits: [[PR, "gear.filter((it) => it.unidentified).length;", "gear.length;"]] },
   // 実ブラウザ
+  // ---------- G6 未鑑定の名品（画面）。種類だけが違う名品で、窓とログの文字が分かれれば落ちる ----------
+  { id: "G6-h", what: "名品をしまうログに、本当の名前を出す", run: E2M, args: ["--only=見え方"], expect: /❌ G6 未鑑定の「崩し鶴嘴」と「.*【しまうのログ】/, edits: [[M, "log(`${item.name} を荷物にしまった", "log(`${item.unique ? item.baseName : item.name} を荷物にしまった"]] },
+  { id: "G6-i", what: "満杯で見送るログに、本当の名前を出す", run: E2M, args: ["--only=見え方"], expect: /❌ G6 未鑑定の「崩し鶴嘴」と「.*【満杯で見送るのログ】/, edits: [[M, "log(`${item.name} は置いていった。`", "log(`${item.unique ? item.baseName : item.name} は置いていった。`"]] },
+  { id: "G6-j", what: "満杯で名品を入れるログに、本当の名前を出す", run: E2M, args: ["--only=見え方"], expect: /❌ G6 未鑑定の「崩し鶴嘴」と「.*【名品を入れるのログ】/, edits: [[M, "を置き、${item.name} を荷物に入れた。`", "を置き、${item.unique ? item.baseName : item.name} を荷物に入れた。`"]] },
+  { id: "G6-k", what: "満杯の入れ替えの選択肢に、本当の名前を出す", run: E2M, args: ["--only=見え方"], expect: /❌ G6 未鑑定の「崩し鶴嘴」と「.*【満杯（名品を置く）】/, edits: [[M, "options: [...swaps.map((g) => `「${visibleLabel(g)}」を置いて入れ替える`)", "options: [...swaps.map((g) => `「${g.unique ? g.baseName : visibleLabel(g)}」を置いて入れ替える`)"]] },
+  { id: "G6-l", what: "保管庫の中身に、本当の名前を出す", run: E2M, args: ["--only=見え方"], expect: /❌ G6 未鑑定の「崩し鶴嘴」と「.*【保管庫の中身】/, edits: [[M, "gear.map((it) => ({ label: SLOT_LABEL[it.slot], value: visibleLabel(it) }))", "gear.map((it) => ({ label: SLOT_LABEL[it.slot], value: it.unique ? it.baseName : visibleLabel(it) }))"]] },
+  { id: "G6-m", what: "売る前の確認に、本当の名前を出す", run: E2M, args: ["--only=見え方"], expect: /❌ G6 未鑑定の「崩し鶴嘴」と「.*【売る前の確認】/, edits: [[M, "text: `《${it.name}》／${SLOT_LABEL[it.slot]}", "text: `《${it.unique ? it.baseName : it.name}》／${SLOT_LABEL[it.slot]}"]] },
+  { id: "G6-n", what: "売ったログに、本当の名前を出す", run: E2M, args: ["--only=見え方"], expect: /❌ G6 未鑑定の「崩し鶴嘴」と「.*【売るのログ】/, edits: [[M, "log(`${it.name} を武具屋に売った", "log(`${it.unique ? it.baseName : it.name} を武具屋に売った"]] },
   { id: "G14-k", what: "受け取りの印を、窓を出す前に付ける", run: E2M, args: ["--only=見送り"], expect: /❌ 見送り: 印も品も無いまま/, edits: [[M, "  if (gift) { pendingDrops.push(gift);", "  if (gift) { (world.lordGifts ??= []).push(gift.unique!); pendingDrops.push(gift);"]] },
   { id: "G14-l", what: "荷物へ入れても印を付けない（越え直すと増える）", run: E2M, args: ["--only=見送り"], expect: /❌ 受け取ったあとは、次の潜行で越えても出ない/, edits: [[A, "if (!got.includes(item.unique!)) got.push(item.unique!);", ""]] },
   { id: "G14-m", what: "もう受け取ったかを、世界の印でなく盤面だけで決める", run: E2M, args: ["--only=差し替え"], expect: /❌ 地点4: 主を越え直しても、出ない/, edits: [[A, "=> !(world.lordGifts ?? []).includes(id);", "=> true;"]] },

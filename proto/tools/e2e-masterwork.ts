@@ -194,19 +194,73 @@ job("崩し鶴嘴と天秤", B, async (p) => {
   await p.T("idPickup", "雷鳴の魔剣", "?", 1); await p.tap(/荷物にしまう/);
   ok("革袋なら、1つめから入れ替えの窓になる", /満杯/.test((await p.sheet()).head));
 });
-// ⑤ 見え方
+// ⑤ 見え方：同じ枠の未鑑定の名品を、同じ初期状態から同じ手順で歩き、窓・一覧・ログの文字を全部比べる（G6）
+const HID = "ただならぬ気配の武器";
+/** 1つの名品で歩く。out＝見えた文字。bad＝成り立たなかった操作（1つでもあれば、文字が同じでも合格にしない）。 */
+async function walk(p: Scene, base: string): Promise<{ out: string[]; bad: string[] }> {
+  const out: string[] = [], bad: string[] = [];
+  const must = (what: string, cond: unknown) => { if (!cond) bad.push(what); };
+  const snap = async (n: string, head: RegExp) => { const s = await p.sheet(); out.push(`【${n}】${s.head}｜${s.text}｜${s.list}｜${s.buttons.join("¦")}`); must(`${n}の窓が開く`, s.shown && head.test(s.head + s.text)); };
+  /** 操作の間に出たログだけを取る（先に画面のログを空にする＝40行の上限と、前と同じ文に影響されない）。 */
+  const logged = async (n: string, want: RegExp | null, act: () => Promise<boolean>) => {
+    await p.page.evaluate(() => document.querySelector("#log")!.replaceChildren());
+    must(`${n}を押せる`, await act()); await p.wait();
+    const l = await p.logs(); out.push(`【${n}のログ】${l.join(" / ")}`);
+    must(`${n}のログが出る`, want ? l.some((x) => want.test(x)) : l.length === 0);
+  };
+  const count = async (n: string, bag: number, stash = 0) => { const s = await p.st(), c = (r: { unique: string | null; base: string; hidden: boolean }[]) => r.filter((x) => x.unique && x.base === base && x.hidden).length; must(`${n}: 名品が荷物に${bag}・保管庫に${stash}`, c(s.bag) === bag && c(s.stash) === stash); };
+  /** 同じ記録から起動し直す。崩し鶴嘴は1度しまうと世界に印が付き、次は拾えない＝続けて歩くと操作が成り立たない。 */
+  const fresh = async () => { await p.boot(B); await p.T("clearMons"); await p.T("idReset", 500, 1); const s = await p.st(); out.push(`【初期状態】${JSON.stringify(s)}`); must("初期状態: 印も荷物も無い", !s.gifts.length && !s.bag.length && !s.stash.length); };
+  const pickup = async (n: string, b = base, a: string | null = "?") => { must(`${n}: 拾える`, await p.T("idPickup", b, a, b === base ? 1 : 0)); await p.wait(); };
+  // 拾い物の窓 → 見送る・しまう
+  await fresh();
+  await pickup("見送り"); await snap("拾い物", /拾い物/);
+  await logged("見送る", null, () => p.tap(/^見送る/)); await count("見送る", 0);
+  await pickup("しまう"); await logged("しまう", /荷物にしまった/, () => p.tap(/荷物にしまう/)); await count("しまう", 1);
+  // 満杯：名品を拾って見送る・入れ替える
+  await fresh(); await p.T("idFill", "短刀", null, 1);
+  await pickup("満杯で見送り"); await p.tap(/荷物にしまう/); await snap("満杯（名品を拾う）", /満杯/);
+  await logged("満杯で見送る", /置いていった/, () => p.tap(/これを見送る/)); await count("満杯で見送る", 0);
+  await pickup("満杯で入れ替え"); await p.tap(/荷物にしまう/);
+  await logged("名品を入れる", /「短刀\+1.*」を置き/, () => p.tap(/「短刀\+1.*」を置いて入れ替える/)); await count("名品を入れる", 1);
+  // 満杯：名品のほうを置く
+  await p.T("idReset", 500, 1); await p.T("idFill", base, "?", 1);
+  const full = (await p.st()).bag.length;
+  await pickup("名品を置く", "短刀", null); await p.tap(/荷物にしまう/); await snap("満杯（名品を置く）", /満杯/);
+  await logged("名品を置く", /短刀 を荷物に入れた/, () => p.tap(/を置いて入れ替える/)); await count("名品を置く", full - 1);
+  // 荷物の画面 → 置いていく
+  await p.T("idReset", 500, 1); await p.T("idStow", base, "?", 1);
+  await p.T("idOpen", "gear"); await p.wait(); await snap("荷物", /装備・荷物/);
+  await p.tap(/^武具\(/); await snap("荷物の中の名品", /未鑑定の品/);
+  await logged("置いていく", /置いていった/, () => p.tap(/置いていく/)); await p.drive(); await count("置いていく", 0);
+  // 武具屋：一覧 → 確認 → 売却
+  await p.T("idStow", base, "?", 1);
+  await p.T("idOpen", "smithSell"); await p.wait(); await snap("売る一覧", /武具屋/);
+  await p.tap(/金貨）/); await snap("売る前の確認", /装備を売る/);
+  await logged("売る", /武具屋に売った/, () => p.tap(/^売る$/)); await p.drive(); await count("売る", 0);
+  must("売る: 金貨が増える", (await p.st()).gold > 500); out.push(`【売ったあとの所持】${(await p.st()).gold}`);
+  // 自宅：預ける → 保管庫の中身 → 引き出す
+  await p.T("idStow", base, "?", 1);
+  await p.T("idOpen", "homeDeposit"); await p.wait(); await snap("預ける一覧", /預ける/);
+  await logged("預ける", /武具庫に納めた/, () => p.tap(/^荷物の武具：/)); await p.drive(); await count("預ける", 0, 1);
+  await p.T("idOpen", "homeView"); await p.wait(); await snap("保管庫の中身", /保管/); await p.drive();
+  await p.T("idOpen", "homeWithdraw"); await p.wait(); await snap("引き出す一覧", /引き出す/);
+  await logged("引き出す", /荷物に移した/, () => p.tap(/^装備：/)); await p.drive(); await count("引き出す", 1);
+  // 奇物堂の一覧
+  await p.T("idOpen", "appraise"); await p.wait(); await snap("鑑定の一覧", /鑑定/); await p.drive();
+  return { out, bad };
+}
 job("見え方", B, async (p) => {
-  await p.T("clearMons");
-  const seen: string[] = [];
-  for (const base of ["崩し鶴嘴", "雷鳴の魔剣", "天照の大御槍"]) {
-    await p.T("idReset", 500, 0);
-    const out: string[] = [];
-    const snap = async (n: string) => { const s = await p.sheet(); out.push(`${n}:${s.head}|${s.text}|${s.list}|${s.buttons.join("¦")}`); };
-    await p.T("idPickup", base, "?", 1); await p.wait(); await snap("窓"); await p.tap(/荷物にしまう/); await p.drive();
-    for (const w of ["gear", "appraise", "smithSell", "homeDeposit"]) { await p.T("idOpen", w); await p.wait(); await snap(w); await p.drive(); }
-    seen.push(out.join("\n"));
+  const BASES = ["崩し鶴嘴", "雷鳴の魔剣", "天照の大御槍"], walks: Awaited<ReturnType<typeof walk>>[] = [];
+  await Promise.all(BASES.map(async (b, i) => { const q = await scene(); walks[i] = await walk(q, b); await q.ctx.close(); }));
+  walks.forEach((w, i) => ok(`見え方 ${BASES[i]}: どの操作も成り立ち、窓とログが出た（${w.out.length} 場面）`, !w.bad.length, w.bad.join("、")));
+  for (let i = 1; i < walks.length; i++) {
+    const j = walks[0].out.findIndex((l, k) => l !== walks[i].out[k]);
+    ok(`G6 未鑑定の「${BASES[0]}」と「${BASES[i]}」で、見える文字が全部同じ`, j < 0 && walks[0].out.length === walks[i].out.length, j < 0 ? "" : `${walks[0].out[j]}  ≠  ${walks[i].out[j]}`);
   }
-  ok("G6 種類だけが違う未鑑定の名品は、窓・荷物・鑑定・売却・預け入れの文字が全部同じ", new Set(seen).size === 1 && /ただならぬ気配の武器/.test(seen[0]), seen.find((x) => x !== seen[0])?.slice(0, 200) ?? "");
+  const all = walks.flatMap((w) => w.out.filter((l) => !l.startsWith("【初期状態】"))).join("\n");
+  ok("G6 どの場面にも、名品の本当の名前が出ない（伏せた名前は出る）", !BASES.some((b) => all.includes(b)) && all.includes(HID));
+  await p.T("clearMons");
   await p.T("idReset", 500, 0); await p.T("idStow", "崩し鶴嘴", "?", 0);
   await p.T("idOpen", "appraise"); await p.wait();
   const s = await p.sheet();
