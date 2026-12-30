@@ -235,6 +235,7 @@ const marks: Record<string, number> = {}, rolls: Record<string, number> = {};
 // 空振りの救済（1d）：数の入れ物と、保存する項目と、階の記憶の作り直しも、出現をぜんぶ拾って表と照合する
 const floorsAt: Record<string, number> = {}, dryAt: Record<string, number> = {}, trails: Record<string, number> = {}, passes: Record<string, number> = {}, caches: Record<string, number> = {};
 // 段階2（2a）の G5：装備へ書く箇所と、未鑑定の旗へ書く箇所も、出現をぜんぶ拾って表と照合する（docs/stage-2-items-design.md §3.4）
+const heirlooms: Record<string, number> = {}, armoryAt: Record<string, number> = {}, echoBoardAt: Record<string, number> = {}, lootFields: Record<string, number> = {}, heirCalls: Record<string, number> = {}; // 段階2（2d）
 const equips: Record<string, number> = {}, unids: Record<string, number> = {}, byNames: Record<string, number> = {};
 const TRAIL_ARG: Record<string, number> = { rollKillGear: 3, rollBossGear: 3, rollChest: 2, rollKillLoot: 1 }; // 入れ物を受け取る引数の位置
 // 段階2（2b）の G10・G11：銘の量と判定が engine にだけあること（docs/stage-2-items-design.md §3.4）。画面側（web/main.ts）の出現をぜんぶ拾って表と照合する。
@@ -301,6 +302,16 @@ for (const path of files(join(ROOT, "src"))) {
         if (owner(n) === "questConditionLine") add(condBag, n);
       }
       { const k = nameKind(n, "lordGifts"); if (k) add(giftMarks, n, ` ${k}`); }
+      { const k = nameKind(n, "heirlooms"); if (k) add(heirlooms, n, ` ${k}`); }
+      { const k = nameKind(n, "armory"); if (k) add(armoryAt, n, ` ${k}`); }
+      // 守り手の残響の盤面（§3.2.1）：遺品のマス loot と番人 ward・その目覚め awake を、盤面から直接読み書きする箇所。分割代入も拾う
+      if (ts.isPropertyAccessExpression(n) && /^(loot|ward)$/.test(n.name.text)) add(echoBoardAt, n, ` ${/^(guard|g|guardView\(.*\))$/.test(n.expression.getText(sf)) ? "導いた" : "盤面の"}${n.name.text}${ts.isBinaryExpression(n.parent) && n.parent.left === n && n.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken ? "（書く）" : ""}`);
+      if (ts.isBindingElement(n) && /^(loot|ward)$/.test((n.propertyName ?? n.name).getText(sf))) add(echoBoardAt, n, ` { ${(n.propertyName ?? n.name).getText(sf)} }`);
+      if (ts.isPropertyAccessExpression(n) && n.name.text === "awake" && /\bward\b/.test(n.expression.getText(sf))) add(echoBoardAt, n, ` ward.awake${writes(n) ? "（書く）" : ""}`);
+      if (ts.isPropertyAccessExpression(n) && /^(taken|gear)$/.test(n.name.text) && /loot/.test(n.expression.getText(sf))) add(lootFields, n, ` loot.${n.name.text}`);
+      if (ts.isObjectLiteralExpression(n) && /\bloot$/.test((ts.isBinaryExpression(n.parent) ? n.parent.left : ts.isPropertyAssignment(n.parent) ? n.parent.name : ts.isConditionalExpression(n.parent) && ts.isPropertyAssignment(n.parent.parent) ? n.parent.parent.name : n).getText(sf)))
+        for (const x of n.properties) if (x.name && /^(taken|gear)$/.test(x.name.getText(sf))) add(lootFields, n, ` loot: { ${x.name.getText(sf)} }`);
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(heirloomOpen|guardView|takeHeirloom|takeHeirAll|reclaimHeirloom|markLordSlain|engrave|recordArmory|armoryPages)$/.test(n.expression.text)) add(heirCalls, n, ` ${n.expression.text}`);
       { const k = nameKind(n, "unique"); if (k === "書く" || k === "文字列" || k === "その他") add(uniqueSets, n, ` ${k}`); }
       if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(lordGift|stowGear|forgeUnidentifiedUnique|bossCrossed|lordSection)$/.test(n.expression.text)) add(uniqueCalls, n, ` ${n.expression.text}`);
       if (ts.isIdentifier(n) && /^quest(ItemMatch|Have|Pick)$/.test(n.text)) add(questCalls, n, ` ${n.text}`);
@@ -345,7 +356,7 @@ const ROLLS = {
   "src/web/main.ts oddmentsBuy rollItem": 1,    // 奇物堂の品（3つを1つの式で引く）
   "src/web/main.ts raidKill rollItem": 1,     // 街の防衛戦
   "src/web/main.ts idTestGear rollItem": 1,   // 鑑定 E2E の口（未鑑定の品を、本物の抽選から引く）
-  "src/golden.ts gItems rollItem": 2, "src/item-check.ts （関数の外） rollItem": 9, "src/item-check.ts （関数の外） rollArtifact": 2, // 検査
+  "src/golden.ts gItems rollItem": 2, "src/item-check.ts （関数の外） rollItem": 10, "src/item-check.ts （関数の外） rollArtifact": 2, // 検査
 };
 ok(same(rolls, ROLLS), `I16 武具を抽選する箇所が表と違う: ${JSON.stringify(rolls)}`);
 // D1・D9：本体の入れ物は、本物の経路の抽選へそのまま渡す。floors に書くのは resetFloorMemory と enterFloor だけ
@@ -379,14 +390,12 @@ const DRY = { "src/save-format.ts （関数の外） 型": 1, "src/web/main.ts s
 ok(same(dryAt, DRY), `D5 dryFloors の出現が表と違う: ${JSON.stringify(dryAt)}`);
 // D6：階の記憶を作り直すのは resetFloorMemory だけ（数も必ず一緒に決まる）
 // ---------- 段階2（2a）G5：装備へ書くのは armory.ts だけ。未鑑定の旗を立てるのは抽選だけ・下ろすのは鑑定だけ ----------
-// 名前から品を作り直す（itemByName）のは、亡骸の品の経路（2d で来歴ごと移す）と検査だけ。試験用の入口は forgeItem だけを使う
+// 名前から品を作り直す（itemByName）のは、先代の武器を読むだけの2か所と、旧い記録の穴埋めと、検査だけ（亡骸の品は、実物を移す。G15）。試験用の入口は forgeItem だけを使う
 // ＝「長剣+1」のような合成名を渡しても、強化つきの品を作れない（強化は引数で渡す）。
 const BYNAMES = {
   "src/item-check.ts （関数の外）": 2,            // 検査（合成名の往復一致・未知の名前は null）
   "src/items.ts backfillWeaponClass": 1,         // 旧い記録の品に、基の間合い・薙ぎを引き当てる（baseName が無いときだけ）
-  "src/web/main.ts setupEchoBoard": 1, "src/web/main.ts pickFloorEcho": 1, "src/web/main.ts echoGuardTake": 1, // 残響の守り手の遺品（亡骸の品の名前から）
-  "src/web/main.ts smithLore": 1, "src/web/main.ts characterCreation": 1, "src/web/main.ts foreWeaponClass": 1, // 先代の武器（亡骸の品の名前から）
-  "src/web/main.ts fossilScene": 2,              // 亡骸から品を受け取る
+  "src/web/main.ts smithLore": 1, "src/web/main.ts foreWeaponClass": 1, // 先代の武器の話と種類（読むだけ。作った品は捨てる）。亡骸の品の経路には無い（G15）
 };
 ok(same(byNames, BYNAMES), `G7 名前から品を作り直す箇所が表と違う: ${JSON.stringify(byNames)}`);
 const EQUIPS = {
@@ -416,7 +425,7 @@ const BAG_SETS = { // 荷物の差し替え。右辺は、空・品を減らし�
   "src/web/main.ts swapForReward gearBag = (ch.gearBag ?? []).filter((x) => x !== it)": 1,         // 薬と入れ替える
   "src/web/main.ts homeDeposit gearBag = bag.filter((g) => g !== it)": 1,                          // 保管庫へ
   "src/web/main.ts dedupeGearBag gearBag = cleaned": 1,
-  "src/web/main.ts gearBagPush gearBag ??= []": 1, "src/web/main.ts gearBagPush gearBag = ch.gearBag.filter((g) => g !== dropped)": 1, // 満杯の入れ替えで置く
+  "src/web/main.ts putInBag gearBag = (ch.gearBag ?? []).filter((g) => g !== room.drop)": 1, // 満杯の入れ替えで置く
   "src/web/main.ts swapSlot gearBag ??= []": 1,
   "src/web/main.ts （関数の外） gearBag = []": 2, "src/web/main.ts （関数の外） gearBag = bag": 1, "src/web/main.ts （関数の外） gearBag ??= []": 1, // 試験用の入口
   'src/web/main.ts （関数の外） gearBag = (["sword", "spear", "naginata"].filter((c) => c !== weapon).map((c) => trialForge(c)).filter(Boolean) as Item[])': 1, // 試験用の入口（試技の控え）
@@ -432,7 +441,9 @@ const UNIQUE_CALLS = {
   "src/loot.ts rollArtifact forgeUnidentifiedUnique": 1, "src/armory.ts lordGift forgeUnidentifiedUnique": 1, "src/web/main.ts idTestGear forgeUnidentifiedUnique": 1, // 未鑑定の名品を作る（最後は試験用）
   "src/web/main.ts bossCrossed lordGift": 1, "src/web/main.ts bossCrossed lordSection": 1, // 主の名品を出すのは、主を越えた処理の1か所
   "src/web/main.ts rewardKill bossCrossed": 1, "src/web/main.ts handleBossResolve bossCrossed": 2, // 討つ・名を呼ぶ・鎮める
-  "src/web/main.ts gearBagPush stowGear": 2, "src/web/main.ts rollKillLoot stowGear": 1, "src/web/main.ts questBoard stowGear": 1, "src/web/main.ts smithBuyKind stowGear": 1,
+  "src/web/main.ts lordSlain lordSection": 1, // 来歴と刻銘
+  "src/web/main.ts putInBag stowGear": 2, "src/web/main.ts reclaimHeirloom stowGear": 1, "src/web/main.ts characterCreation stowGear": 1, // 拾い物と遺品・襲名の相続
+  "src/web/main.ts rollKillLoot stowGear": 1, "src/web/main.ts questBoard stowGear": 1, "src/web/main.ts smithBuyKind stowGear": 1,
   "src/web/main.ts homeWithdraw stowGear": 1, "src/web/main.ts manageBagGear stowGear": 1, "src/web/main.ts swapSlot stowGear": 2,
   "src/web/main.ts （関数の外） stowGear": 4, // 試験用の入口（控えとの交換・idStow・idFill・afxStow）
 };
@@ -449,6 +460,47 @@ ok(same(questCalls, QUEST_CALLS), `G14 依頼の品を数える・選ぶ関数�
 ok(same(slotCompares, { "src/quests.ts （関数の外）": 1 }), `G14 品の枠を依頼の枠と比べる式が quests.ts の1か所だけでない: ${JSON.stringify(slotCompares)}`); // questShape（questItemMatch と questHave の材料）
 ok(same(condBag, {}), `G14 依頼の条件の一行（questConditionLine）が、荷物を自分で数えている: ${JSON.stringify(condBag)}`);
 ok(Object.keys(questKinds).sort().join() === "src/quests.ts,src/types.ts,src/web/main.ts", `G14 納品・密売の種類の名前が、決まった3ファイルの外に出ている: ${JSON.stringify(questKinds)}`);
+
+// ---------- 段階2（2d）G15〜G21：亡骸の遺品・守り手の残響の盤面・来歴・図鑑（設計書 §3.2.1・§3.4） ----------
+const HEIRLOOMS = {
+  "src/types.ts （関数の外） 型": 1,
+  "src/world.ts fossilizeCurrent 書く": 1, "src/world.ts retireCurrent 書く": 1,                                         // 亡骸に残す（値の写し）
+  "src/armory.ts heirloomOpen 読む": 1, "src/armory.ts takeHeirAll 読む": 1, "src/armory.ts takeHeirAll 書く": 1,       // 可否・外して返す（空にするのはここだけ）
+  "src/web/main.ts reclaimHeirloom 読む": 1, "src/web/main.ts characterCreation 読む": 1,                               // 窓に出す品（heirloomOpen が真のときだけ）・襲名の選択肢の文面
+  "src/web/main.ts testHeirlooms 型": 1, "src/web/main.ts testHeirlooms 書く": 1, "src/web/main.ts （関数の外） 書く": 1, "src/web/main.ts （関数の外） 読む": 2, // 試験用の入口（亡骸を作る・idState）
+  "src/golden.ts gWorldLifecycle 読む": 1, // 検査
+};
+ok(same(heirlooms, HEIRLOOMS), `G15 遺品 heirlooms の出現が表と違う: ${JSON.stringify(heirlooms)}`);
+const HEIR_CALLS = {
+  "src/armory.ts equipItem recordArmory": 1, "src/armory.ts identifyOwned recordArmory": 1, "src/armory.ts stowGear recordArmory": 1, "src/armory.ts markLordSlain recordArmory": 1, // 手に入れた・鑑定した・刻んだ時点
+  "src/persist-node.ts saveWorld recordArmory": 1, "src/web/main.ts （関数の外） recordArmory": 1, // 保存の直前（CLI・save）
+  "src/armory.ts markLordSlain engrave": 1, "src/web/main.ts lordSlain markLordSlain": 1,
+  "src/armory.ts guardView heirloomOpen": 1, "src/armory.ts takeHeirloom heirloomOpen": 1, "src/armory.ts takeHeirloom takeHeirAll": 1,
+  "src/web/main.ts setupEchoBoard heirloomOpen": 1, "src/web/main.ts pickFloorEcho heirloomOpen": 1, // 守り手の残響を置く条件
+  "src/web/main.ts showPeek guardView": 1, "src/web/main.ts draw guardView": 1, "src/web/main.ts plainFloor guardView": 1, "src/web/main.ts moveOrInteract guardView": 1, "src/web/main.ts echoGuardTake guardView": 1, // 覗く・描く・追いの一歩・踏む・取る入口
+  "src/web/main.ts （関数の外） guardView": 1, // 試験用の echoBoard
+  "src/web/main.ts reclaimHeirloom heirloomOpen": 1, "src/web/main.ts reclaimHeirloom guardView": 1, "src/web/main.ts reclaimHeirloom takeHeirloom": 1, // 窓に出すか・確定の区間（眠る番人がいたか・受け取り）
+  "src/web/main.ts echoGuardTake reclaimHeirloom": 1, "src/web/main.ts inheritFrom reclaimHeirloom": 1, // 2つの入口（マス・亡骸の場面）
+  "src/web/main.ts characterCreation takeHeirAll": 1, "src/web/main.ts armoryScreen armoryPages": 1,
+  "src/golden.ts gWorldLifecycle heirloomOpen": 1, "src/golden.ts gWorldLifecycle takeHeirloom": 1, "src/golden.ts gWorldLifecycle markLordSlain": 1, // 検査
+};
+ok(same(heirCalls, HEIR_CALLS), `G15・G17〜G20 遺品・来歴・図鑑の関数を呼ぶ箇所が表と違う: ${JSON.stringify(heirCalls)}`);
+const ECHO_BOARD = {
+  "src/armory.ts guardView 盤面のloot": 1, "src/armory.ts guardView { loot }": 1, "src/armory.ts guardView { ward }": 1, "src/armory.ts guardView ward.awake": 1,
+  "src/web/main.ts setupEchoBoard 盤面のloot（書く）": 1, "src/web/main.ts setupEchoBoard 盤面のward（書く）": 1,   // 残響を置く
+  "src/web/main.ts echoGuardTake 盤面のward": 4, "src/web/main.ts echoGuardTake ward.awake（書く）": 1,             // 番人を目覚めさせる確定の区間（位置と awake）
+  "src/web/main.ts showPeek 導いたloot": 2, "src/web/main.ts draw 導いたloot": 2, "src/web/main.ts plainFloor 導いたloot": 1, "src/web/main.ts moveOrInteract 導いたloot": 2, "src/web/main.ts echoGuardTake 導いたloot": 1,
+  "src/web/main.ts （関数の外） 盤面のloot": 3, "src/web/main.ts （関数の外） 導いたloot": 1, "src/web/main.ts （関数の外） 盤面のward": 6, "src/web/main.ts （関数の外） ward.awake": 2, // 試験用の echoBoard
+};
+ok(same(echoBoardAt, ECHO_BOARD), `G19 守り手の残響の盤面を直接読み書きする箇所が表と違う: ${JSON.stringify(echoBoardAt)}`);
+const LOOT_FIELDS = { "src/web/main.ts （関数の外） loot: { taken }": 1 }; // 試験用の echoBoard が返す、その場で導いた値（盤面には保存しない）
+ok(same(lootFields, LOOT_FIELDS), `G19 盤面の遺品のマスの taken・gear を読む・書く箇所がある: ${JSON.stringify(lootFields)}`);
+const ARMORY_AT = {
+  "src/types.ts （関数の外） 型": 1, "src/world.ts newWorld 書く": 1, "src/world.ts migrateWorld 型": 1, "src/world.ts migrateWorld 読む": 1, "src/world.ts migrateWorld 書く": 1, // 空で始める・空で補う
+  "src/armory.ts recordArmory 書く": 1, "src/armory.ts armoryPages 読む": 1, "src/web/main.ts （関数の外） 読む": 1, // 足す・画面の中身・試験用の idState
+  "src/golden.ts gWorldLifecycle 読む": 3, // 検査
+};
+ok(same(armoryAt, ARMORY_AT), `G20 図鑑 armory の出現が表と違う: ${JSON.stringify(armoryAt)}`);
 
 // ---------- 段階2（2b）G10・G11：銘の量と判定は engine（gear-effects.ts）にだけある ----------
 // 効いている銘は curMods() からだけ取る（＝装備の枠だけを読み、場面で切る）。荷物の品を読む経路・場面を見ない経路を足すと、ここで落ちる。
@@ -519,7 +571,7 @@ const EXPOSURE_CALLS = { "src/web/main.ts stairsPrompt": 1 }; // 下り階段を
 const WEAR_CALLS = {
   "src/web/main.ts wear equipItem": 1, "src/web/main.ts doff unequipItem": 1, // armory.ts を直接呼ぶのは、この2つの中だけ
   "src/web/main.ts characterCreation wear": 3,                                 // 人物を作る（支給の武器・防具・先代の品）
-  "src/web/main.ts equipPrompt wear": 1, "src/web/main.ts ascendWithRelic wear": 1, // 拾い物の窓・守り手の遺品
+  "src/web/main.ts equipPrompt wear": 1, "src/web/main.ts reclaimHeirloom wear": 1, "src/web/main.ts ascendWithRelic wear": 1, // 拾い物の窓・亡骸の遺品・聖遺物の佩用
   "src/web/main.ts manageBagGear wear": 1, "src/web/main.ts swapSlot wear": 1, "src/web/main.ts swapSlot doff": 1, // 装備・持ち物の窓
   "src/web/main.ts smithReforge wear": 1, "src/web/main.ts homeDeposit doff": 1,   // 打ち直し・自宅へ預ける
   "src/web/main.ts （関数の外） wear": 7, "src/web/main.ts （関数の外） doff": 1,  // 試験用の入口

@@ -7,10 +7,10 @@
 //   段階2の 2c：名品の組の G2・G4・G6・G7・G10・G11／G13 名品の数字は出る深さの普通の基の最大以下／G14 主の名品は世界ごとに1回・依頼は名品を数えない選ばない。
 //   画面側の分は tools/e2e-masterwork.mjs・tools/e2e-quest-items.mjs。
 // 実行：node --experimental-strip-types src/item-check.ts
-import { equipItem, identifyOwned, lordGift, lordGiftOpen, stowGear, unequipItem } from "./armory.ts";
+import { HISTORY_MAX, armoryPages, equipItem, guardView, heirloomOpen, identifyOwned, lordGift, lordGiftOpen, markLordSlain, recordArmory, stowGear, takeHeirAll, takeHeirloom, unequipItem } from "./armory.ts";
 import {
   AFFIXES, AFFIX_CHANCE, AFFIX_CHANCE_BOSS, AFFIX_ENCHANT_CHANCE, APPRAISE_FEE_AFFIX, APPRAISE_FEE_UNIQUE, affixKeysFor, artifactBaseNames, dropTableNames, forgeUnidentifiedUnique, isLordUnique, lordUniqueId, appraisalFee, baseList, canEquip,
-  enchantUp, forgeItem, identify, itemByName, itemPower, itemWeaponClass, rollItem, rollItemOfSlot, visibleLabel, visiblePower,
+  enchantUp, forgeItem, historyLines, identify, itemByName, itemPower, itemWeaponClass, rollItem, rollItemOfSlot, visibleLabel, visiblePower,
   visibleShort, visibleValue, weaponClassEntryDepth, oddmentsPrice, oddmentsTier, sellPrice,
   MERCHANT_SELL_MUL, SMITH_SELL_MUL, UNIDENTIFIED_VALUE_MUL,
 } from "./items.ts";
@@ -21,7 +21,7 @@ import {
 import { MONSTER_KINDS, besideWall, lordSection, resolveMonsters, type Floor, type Monster } from "./dungeon.ts";
 import { rollArtifact, rollBossGear, rollChest, rollKillGear } from "./loot.ts";
 import { questHave, questItemMatch, questPick } from "./quests.ts";
-import { createCharacter, fossilizeCurrent, newWorld, retireCurrent } from "./world.ts";
+import { createCharacter, fossilizeCompanion, fossilizeCurrent, newWorld, retireCurrent } from "./world.ts";
 import { makeRng } from "./rng.ts";
 import { BASE_STATS, RELIC_VIGOR_HP, meleeDmg, maxHp, armorReduce, effectiveReason, equipExposure, xpMul, consumableSlots, packCapacity, packFits, packFitsAfterDrop, packUsed } from "./progression.ts";
 import type { Character, Item, Quest, World } from "./types.ts";
@@ -619,6 +619,128 @@ console.log("== G14 納品・密売の依頼は、名品を数えない・選ば
     ok(visibleValue(got![0]) <= visibleValue(got![1]) && rest.every((x) => visibleValue(x) >= visibleValue(got![1])), `G14 ${nm} ③ 見えている値打ちの安い順`);
   }
   ok(questHave(quest("fetch", "weapon", 1), undefined).have === 0 && questPick(quest("fetch", "weapon", 1), undefined) === null, "荷物が無くても例外を出さない");
+}
+
+console.log("== G16〜G18 来歴と刻銘 ==");
+{
+  const bare = (name = "ミラ"): { w: World; ch: Character } => { const w = newWorld(21); return { w, ch: createCharacter(w, name, "wanderer", { relation: "none" }) }; };
+  { // G16：来歴は、数字と挙動に影響しない
+    const plain = forgeItem("長剣", "push", 2)!, told: Item = { ...plain, history: Array.from({ length: 8 }, (_, i) => ({ kind: "slew" as const, gen: i, dive: i, section: 1, bearer: "ミラ", host: "ガレス" })) };
+    const man = (it: Item): Character => ({ stats: { ...BASE_STATS }, equipment: { weapon: it, armor: null, relic: null, bag: null } }) as unknown as Character;
+    ok(meleeDmg(man(plain)) === meleeDmg(man(told)) && armorReduce(man(plain)) === armorReduce(man(told)) && maxHp(man(plain)) === maxHp(man(told)) && visibleValue(plain) === visibleValue(told) && itemPower(plain) === itemPower(told)
+      && JSON.stringify(gearMods(man(plain).equipment, "dive")) === JSON.stringify(gearMods(man(told).equipment, "dive")), "G16 来歴の有無で、攻撃・軽減・体力・売値・説明・効いている銘が同じ");
+  }
+  { // G17：同じ討伐で1行・9回で8行
+    const { w, ch } = bare(); equipItem(w, forgeItem("長剣", null, 2)!); w.diveCount = 3;
+    const it = ch.equipment.weapon!;
+    ok(markLordSlain(w, 1, "ガレス") && JSON.stringify(it.history) === JSON.stringify([{ kind: "slew", gen: 1, dive: 3, section: 1, bearer: "ミラ", host: "ガレス" }]), "G17 主を討つと、来歴が1行付く", JSON.stringify(it.history));
+    ok(!markLordSlain(w, 1, "ガレス") && it.history!.length === 1, "G17 同じ（世代・潜行・区切り）では、2回目は足さない");
+    markLordSlain(w, 2); ok(it.history!.length === 2 && !("host" in it.history![1]), "G17 区切りが違えば足す。縁の無い主なら host を持たない");
+    for (let d = 4; d < 11; d++) { w.diveCount = d; markLordSlain(w, 1); }
+    ok(it.history!.length === HISTORY_MAX && HISTORY_MAX === 8 && it.history![0].dive === 3 && it.history![0].host === "ガレス" && it.history!.slice(1).map((h) => h.dive).join() === "4,5,6,7,8,9,10", "G17 9回ぶん足して8行。最初の1行を残し、古い順に落とす", JSON.stringify(it.history!.map((h) => h.dive)));
+    ok(historyLines(it)[0] === "第1代ミラ、深度10の主（ガレスの成れの果て）を討つ" && historyLines(it)[1] === "第1代ミラ、深度10の主を討つ", "来歴の文", historyLines(it).join("／"));
+    const pick = lordGift(w, 1, "ガレス")!; ok(historyLines(pick).length === 0, "G6 未鑑定の品では、来歴を出さない");
+    stowGear(w, pick); identifyOwned(w, pick); equipItem(w, pick);
+    ok(historyLines(pick)[0] === "第1代ミラ、深度10の主（ガレスの成れの果て）の跡から得た", "名品の来歴の文", historyLines(pick)[0]);
+    for (let d = 20; d < 32; d++) { w.diveCount = d; markLordSlain(w, 1); }
+    ok(pick.history!.length === 8 && pick.history![0].kind === "born" && pick.history![7].dive === 31 && !pick.affix && !pick.engraved, "G17・G18 名品は born の1行を残す。刻銘は起きない");
+  }
+  { // G18：刻銘は、銘なし・名品でない武器だけ。1回だけ
+    for (const b of baseList().filter((x) => x.slot === "weapon" && !x.exclusive && !x.unique && !x.granted)) for (const n of [0, 3]) {
+      const { w, ch } = bare(); equipItem(w, forgeItem(b.name, null, n)!); const it = ch.equipment.weapon!, id = it.id;
+      const cut = markLordSlain(w, 1), same = forgeItem(b.name, "push", n)!;
+      const { id: _a, engraved, history, ...rest } = it, { id: _b, ...want } = same;
+      ok(cut && engraved === true && history!.length === 1 && it.id === id && JSON.stringify(Object.entries(rest).sort()) === JSON.stringify(Object.entries(want).sort()), `G18 刻んだ品は、同じ銘つきで作った品と同じ（刻銘の印と来歴のほか）: ${b.name}+${n}`, JSON.stringify(rest));
+      const now = JSON.stringify({ ...it, history: 0 }); w.diveCount = 9;
+      ok(!markLordSlain(w, 1) && JSON.stringify({ ...it, history: 0 }) === now && it.history!.length === 2, `G18 刻んだ武器でもう一度討っても、来歴のほかは変わらない: ${b.name}`);
+      const up = enchantUp(it)!; ok(!!up.engraved && up.affix === "push" && up.history!.length === 2, `G7 打ち直しが、刻銘の印と来歴を保つ: ${b.name}`);
+    }
+    for (const it of [forgeItem("長剣", "hunt", 1)!, ...baseList().filter((b) => b.unique && b.slot === "weapon").map((b) => forgeItem(b.name, null, 0)!)]) {
+      const { w } = bare(), was = JSON.stringify({ ...it, history: 0 }); equipItem(w, it);
+      ok(!markLordSlain(w, 1) && JSON.stringify({ ...it, history: 0 }) === was && it.history!.length === 1, `G18 銘つき・名品には刻まない: ${it.name}`);
+    }
+    const { w, ch } = bare(), empty = JSON.stringify(w);
+    ok(!markLordSlain(w, 1) && JSON.stringify(w) === empty, "G18 武器を持っていなければ、何も変わらない");
+    equipItem(w, forgeItem("長剣", null, 1)!); const was = JSON.stringify(ch.equipment);
+    ok(!markLordSlain(w, 0) && JSON.stringify(ch.equipment) === was, "区切りの外（奉献の潜行）では、来歴も刻銘も起きない");
+    ok(!markLordSlain(w, 2) && !ch.equipment.weapon!.affix && ch.equipment.weapon!.history!.length === 1, "第2区切りの主では、来歴だけで、刻まない");
+    ok(!markLordSlain(newWorld(3), 1), "人物がいなければ、何もしない");
+  }
+}
+
+console.log("== G15・G19 亡骸の遺品と、守り手の残響の見え方 ==");
+{
+  const born = (seed = 31) => { const w = newWorld(seed); return { w, ch: createCharacter(w, "先代", "wanderer", { relation: "none" }) }; };
+  const strip = (it: Item | undefined | null) => JSON.stringify(it);
+  { // 化石化 → 取り戻し・見送り
+    const { w } = born(); equipItem(w, forgeItem("長剣", null, 3)!); equipItem(w, forgeItem("革鎧", null, 1)!); markLordSlain(w, 1, "ガレス");
+    const held = w.current!.equipment.weapon!, was = strip(held);
+    const f = fossilizeCurrent(w, "grievous", { choice: "guard_relic" });
+    ok(f.heirlooms?.length === 1 && strip(f.heirlooms[0]) === was && f.heirlooms[0] !== held && f.heirlooms[0].history !== held.history, "G19 握っていた武器だけが、銘・強化・来歴・刻銘の印ごと亡骸に残る（値の写し）", strip(f.heirlooms?.[0]));
+    ok(f.origin.gearTags[0] === held.name, "本文に出す名前は、今までどおり");
+    createCharacter(w, "次代", "wanderer", { relation: "none" });
+    ok(heirloomOpen(w, f.id) && !heirloomOpen(w, "nobody"), "G19 遺品があり、継承の記録が無ければ、受け取れる");
+    const w2 = structuredClone(w), f2 = w2.fossils.find((x) => x.id === f.id)!;
+    const got = takeHeirloom(w, f.id, true);
+    ok(got?.length === 1 && strip(got[0]) === was && f.heirlooms!.length === 0 && f.interventions.filter((iv) => iv.type === "inherit").length === 1, "G19 取り戻すと、そのまま戻り、亡骸は空になり、継承の記録が付く");
+    const after = JSON.stringify(w);
+    ok(!heirloomOpen(w, f.id) && takeHeirloom(w, f.id, true) === null && takeHeirloom(w, f.id, false) === null && JSON.stringify(w) === after, "G19 もう一度は受け取れない。何も書かない");
+    ok(takeHeirloom(w2, f.id, false)?.length === 0 && strip(f2.heirlooms![0]) === was && f2.interventions.length === 1 && !heirloomOpen(w2, f.id), "G19 見送ると、遺品は残り、継承の記録が付き、もう受け取れない");
+  }
+  { // 遺品が無い亡骸：名前だけでは、品は出ない（G15）
+    const { w } = born(); const f = fossilizeCurrent(w, "grievous", { choice: "guard_relic" });
+    ok(Array.isArray(f.heirlooms) && f.heirlooms.length === 0, "武器を持たずに死ぬと、遺品は空");
+    createCharacter(w, "次代", "wanderer", { relation: "none" });
+    const named = w.fossils.find((x) => x.kind === "explorer")!; named.origin.gearTags = ["長剣+3"]; f.origin.gearTags = ["長剣+3"];
+    ok(w.fossils.filter((x) => x.kind === "explorer").every((x) => x.heirlooms === undefined), "初期の化石は、遺品が未設定");
+    const mate = fossilizeCompanion(w, { name: "相棒", archetype: "傭兵", gearTags: ["長剣"], alive: true } as never, { depth: 3, exposure: 0, bond: 2 });
+    for (const x of [f, named, mate]) { const was = JSON.stringify(w); ok(!heirloomOpen(w, x.id) && takeHeirloom(w, x.id, true) === null && takeHeirAll(w, x.id).length === 0 && JSON.stringify(w) === was, `G15 遺品の無い亡骸からは、品が出ない・何も書かない: ${x.origin.name}`); }
+  }
+  { // 退隠と襲名
+    const { w } = born(); equipItem(w, forgeItem("長剣", "hunt", 2)!); equipItem(w, forgeItem("革鎧", null, 1)!); equipItem(w, forgeItem("静心の護符", null, 0)!); equipItem(w, forgeItem("革袋", null, 0)!); stowGear(w, forgeItem("短刀", null, 1)!);
+    const f = retireCurrent(w);
+    ok(f.heirlooms?.map((it) => it.slot).join() === "weapon,armor,relic", "退隠では、武器・防具・遺物が残る（鞄と荷物は残らない）");
+    createCharacter(w, "二代", "wanderer", { relation: "heir", ancestorFossilId: f.id });
+    ok(takeHeirAll(w, f.id).length === 3 && takeHeirAll(w, f.id).length === 0 && f.heirlooms!.length === 0, "G15 襲名の相続は1回だけ。2人目には品が無い");
+  }
+  { // guardView：〈受け取れるか〉×〈番人なし・眠り・目覚め〉の6通り。読むだけ
+    for (const open of [true, false]) for (const ward of ["none", "asleep", "awake"] as const) {
+      const { w } = born(); equipItem(w, forgeItem("長剣", null, 1)!); const f = fossilizeCurrent(w, "grievous", { choice: "guard_relic" });
+      if (!open) f.interventions.push({ type: "inherit", generation: 1 });
+      // 古い記録に残っている taken・gear は、読まない（在るかどうかは世界だけで決まる）
+      const echo = { fossilId: f.id, x: 5, y: 5, kind: "guard" as const, loot: { x: 6, y: 5, gear: "長剣", taken: open }, ...(ward === "none" ? {} : { ward: { x: 4, y: 5, awake: ward === "awake" } }) };
+      const was = JSON.stringify([w, echo]), v = guardView(w, echo);
+      ok(JSON.stringify(v) === JSON.stringify({ loot: open ? { x: 6, y: 5 } : null, sleeper: open && ward === "asleep" ? { x: 4, y: 5 } : null }) && JSON.stringify([w, echo]) === was, `G19 guardView 受け取れる=${open}・番人=${ward}`, JSON.stringify(v));
+    }
+    const v = guardView(newWorld(1), null); ok(v.loot === null && v.sleeper === null, "残響が無ければ、どちらも無い");
+  }
+}
+
+console.log("== G20 武具図鑑 ==");
+{
+  const w = newWorld(41), ch = createCharacter(w, "ミラ", "wanderer", { relation: "none" });
+  const book = () => JSON.stringify(w.armory);
+  ok(book() === '{"bases":[],"affixes":[],"uniques":[]}', "新しい世界の図鑑は空");
+  equipItem(w, forgeItem("長剣", "hunt", 1)!); ok(book() === '{"bases":["長剣"],"affixes":["hunt"],"uniques":[]}', "G20 装備した時点で、基と銘が入る", book());
+  const blade = ((): Item => { const r = makeRng(5); for (;;) { const it = rollItem(12, r, { affixed: true }); if (it.slot === "armor" && it.unidentified) return it; } })();
+  const was = book(); stowGear(w, blade); ok(book() === was, "G20 未鑑定の品は入らない");
+  identifyOwned(w, blade); ok(w.armory!.bases.includes(blade.baseName!) && w.armory!.affixes.includes(blade.affix!), "G20 鑑定した時点で入る");
+  ch.gearBag = []; const kept = book(); recordArmory(w); recordArmory(w); ok(book() === kept, "G20 手放しても減らない・何度呼んでも同じ");
+  const pick = forgeUnidentifiedUnique("mw_pick")!; stowGear(w, pick); ok(book() === kept, "未鑑定の名品は入らない");
+  identifyOwned(w, pick); ok(w.armory!.uniques.join() === "mw_pick" && !w.armory!.bases.includes("崩し鶴嘴"), "G20 名品は id だけが入る");
+  (w.stashGear ??= []).push(forgeItem("行商の天秤", null, 0)!, { id: "x", slot: "weapon", name: "謎", baseName: "知らない基", affix: "nope" }, { id: "y", slot: "weapon", name: "謎", unique: "mw_nope" } as Item);
+  recordArmory(w); ok(w.armory!.uniques.join() === "mw_pick,mw_scale" && !/知らない基|nope/.test(book()), "G8 保管庫の品も見る。表に無い基・銘・名品は入らない");
+  equipItem(w, forgeItem("短刀", null, 0)!); markLordSlain(w, 1); ok(w.armory!.affixes.includes("push"), "刻まれた銘も入る");
+  const f = fossilizeCurrent(w, "grievous", { choice: "accept" }), dead = book(); createCharacter(w, "次代", "wanderer", { relation: "none" });
+  ok(book() === dead, "G21 代が替わっても残る");
+  f.heirlooms = [forgeItem("大薙刀", "break", 0)!]; takeHeirloom(w, f.id, false); recordArmory(w); ok(book() === dead, "G20 窓で見送った品は入らない");
+  // 画面の中身
+  const p = armoryPages(w), total = baseList().filter((b) => b.unique).length;
+  ok(p.uniques.map((u) => u.section).join() === "1," && p.uniques.reduce((n, u) => n + u.total, 0) === total && p.uniques[0].found === 2 && p.uniques[1].found === 0 && p.uniques[1].total === 18 && p.uniques[1].rows.every((x) => x === null), "図鑑：名品は区切りごと。秘宝18点は、まだ全部「？？？」", JSON.stringify(p.uniques.map((u) => [u.section, u.found, u.total])));
+  ok(p.uniques[0].rows.some((x) => x?.name === "崩し鶴嘴" && x.lore.length > 0 && x.power.includes(uniqueDesc("mw_pick"))), "図鑑：見つけた名品は、名前・由来・挙動");
+  ok(p.affixes.total === AFFIXES.length && p.affixes.found === w.armory!.affixes.length && p.affixes.rows.every((a) => a.name && a.desc), "図鑑：銘は、見つけた名前と挙動、数／全数");
+  ok(p.bases.map((b) => b.slot).join() === "weapon,armor,relic,bag" && p.bases.flatMap((b) => b.names).length === w.armory!.bases.length, "図鑑：基は枠ごと");
+  ok(armoryPages({ ...w, armory: undefined }).affixes.found === 0, "図鑑の無い世界でも例外を出さない");
 }
 
 console.log("== 遺物の効果（派生値への反映） ==");

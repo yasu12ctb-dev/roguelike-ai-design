@@ -41,6 +41,7 @@ export interface World {
   aurelChapter?: number;        // メインの縦糸「アウレルの遺した問い」の章（0..6・World蓄積＝世代越え・4-15）。答えは出さない謎の背骨。任意＝旧セーブ非破壊。
   echoes?: EchoAsh[];           // 残響召喚の遺灰（4-10I）：神話極の化石を鎮魂して得る。潜行で1回展開＝強めの一時味方。世代越え。任意＝旧セーブ非破壊。
   lordGifts?: string[];         // 主から受け取った名品の id。足すだけ（書くのは armory.ts の stowGear だけ）。世界ごとに1回の印（G14）
+  armory?: Armory;              // 武具図鑑（段階2d）。見つけた基・銘・名品。足すだけ（書くのは armory.ts の recordArmory だけ）。世代を越えて残る（G20・G21）
   keepsakes?: Keepsake[];       // 拾得品の蒐集（読み物コレクション・書記の館で再読）。世代を越えて堆積する好古の棚。任意＝旧セーブ非破壊。
   difficulty?: Difficulty;      // 難易度モード（4-11H）。新規ワールド開始時に固定（途中変更なし）。未設定/旧セーブ＝easy＝現行数値。
 }
@@ -143,6 +144,8 @@ export interface Item {
   engraved?: boolean;       // 銘が刻銘で付いたものなら true（2d）
   history?: ItemHistory[];  // 来歴（最大8。2d）
 }
+/** 武具図鑑の記録＝見つけた基の名前・銘のキー・名品の id。表に在るものだけが入る。 */
+export interface Armory { bases: string[]; affixes: string[]; uniques: string[] }
 /** 来歴の1行。born＝主から生まれた名品／slew＝この武器で主を討った。 */
 export interface ItemHistory { kind: "born" | "slew"; gen: number; dive: number; section: number; bearer: string; host?: string }
 // bag は任意＝旧セーブ非破壊（migrate 不要・version 据え置き）。
@@ -261,6 +264,7 @@ export interface Fossil {
   wasAlly?: boolean;            // 生者→化石ループ（4-14・b）：街/迷宮で縁を結んだ生者NPCが深みで還らず化石化した者。後世の再会で「会った相手だと分かる」一言に使う。任意＝旧セーブ非破壊。
   retired?: boolean;           // 退隠（4-14G・層2）：死でなく自ら退いた先代の系譜記録。亡骸ではない＝迷宮遭遇から除外。襲名(heir)の継承元。任意＝非破壊。
   achievementAtEnd?: number;   // 退隠/死亡時の功績スコア（4-14G）。襲名ボーナス（継ぐ術数・装備相続の可否）を功績比例にするための基準。任意＝非破壊。
+  heirlooms?: Item[];          // 亡骸に残った品そのもの（段階2d）。死＝握っていた武器／退隠＝武器・防具・遺物。未設定（プレイヤーの人物でない亡骸）と空は、どちらも「品は出ない」。外すのは armory.ts の takeHeirloom・takeHeirAll だけ
   reachedAt?: number;          // フロンティア相対（4-14G・層1①）：プレイヤーがこの化石の深度帯に初到達した worldTime。変質クロックの起点＝「まず出会わせて、放置すれば歪む」。任意＝非破壊。
   frontierHeld?: boolean;      // 到達まで変質を凍結する化石（シード/doom終端/縁ループ＝深部に置かれ未到達でありうる）。reachedAt が立つまで weathered のまま。任意＝非破壊。
 }

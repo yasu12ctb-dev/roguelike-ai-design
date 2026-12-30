@@ -144,6 +144,11 @@ export function lordUniqueId(section: number): string | null {
 /** 主から受け取る名品か（受け取りの印 world.lordGifts の対象）。 */
 export const isLordUnique = (id: string | null | undefined): boolean => !!id && TEMPLATES.some((t) => t.unique === id && t.from === "lord");
 
+/** 図鑑（armory.ts の armoryPages）に出す名品の一覧。power は、鑑定済みの品の説明と同じ文。 */
+export function uniqueCatalog(): { id: string; name: string; slot: ItemSlot; section: number | null; lore: string; power: string }[] {
+  return TEMPLATES.filter((t) => t.unique).map((t) => ({ id: t.unique!, name: t.name, slot: t.slot, section: t.section ?? null, lore: t.lore ?? "", power: itemPower(fromTemplate(t)) }));
+}
+
 /** 秘宝（exclusive）の基名一覧（スロット別）。web の深層レアドロップ／大命褒賞が forgeItem で直接出す。 */
 export function artifactBaseNames(slot?: ItemSlot): string[] {
   return TEMPLATES.filter((t) => t.exclusive && !t.granted && (!slot || t.slot === slot)).map((t) => t.name);
@@ -312,6 +317,28 @@ export function enchantUp(it: Item): Item | null {
 
 // ---------- 鑑定（docs/stage-2-items-design.md §4.1・§9.2） ----------
 /** 装備できるか。未鑑定の品は装備できない（G5）。 */
+const ENGRAVE_BY_SECTION: Record<number, string> = { 1: "push" }; // 主を討った武器に刻む銘（§10 の案 J）。第2区切り以降は段階4まで刻まない
+/** 刻銘（G18）：銘なし・名品でない武器に、その区切りの銘を刻む。刻めなければ、何も変えずに false。
+ *  できあがる品は、同じ銘つきで forgeItem した品と、刻銘の印のほかは同じ。 */
+export function engrave(it: Item, section: number): boolean {
+  const key = ENGRAVE_BY_SECTION[section];
+  if (!key || it.slot !== "weapon" || it.affix || it.unique || it.unidentified) return false;
+  const cut = forgeItem(it.baseName ?? "", key, it.enchant ?? 0);
+  if (!cut) return false;
+  it.affix = cut.affix; it.name = cut.name; it.engraved = true;
+  if (cut.exposurePerTurn) it.exposurePerTurn = cut.exposurePerTurn;
+  return true;
+}
+
+/** 来歴を文にする（1行＝1件）。未鑑定の品では出さない（正体の手がかりになる。G6）。数字と挙動には使わない（G16）。 */
+export function historyLines(it: Item): string[] {
+  if (it.unidentified) return [];
+  return (it.history ?? []).map((h) => {
+    const lord = `深度${h.section * 10}の主${h.host ? `（${h.host}の成れの果て）` : ""}`;
+    return h.kind === "born" ? `第${h.gen}代${h.bearer}、${lord}の跡から得た` : `第${h.gen}代${h.bearer}、${lord}を討つ`;
+  });
+}
+
 export const canEquip = (it: Item): boolean => !it.unidentified;
 
 /** 未鑑定にする（作るときだけ）。隠すものが無い品（銘が無く名品でもない）は、鑑定済みのまま返す（G4）。 */

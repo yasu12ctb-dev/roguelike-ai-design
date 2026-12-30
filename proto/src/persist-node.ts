@@ -3,11 +3,13 @@
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, constants } from "node:fs";
 import { dirname } from "node:path";
+import { recordArmory } from "./armory.ts";
 import { encodeWorld, openWorld } from "./save-format.ts";
 import type { World } from "./types.ts";
 
 export function saveWorld(world: World, path: string): void {
   mkdirSync(dirname(path), { recursive: true });
+  recordArmory(world); // 武具図鑑の取りこぼしの受け皿（web の save と同じ）
   writeFileSync(path, encodeWorld(world), "utf-8");
 }
 
