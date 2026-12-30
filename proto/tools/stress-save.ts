@@ -162,7 +162,7 @@ console.log(`  レガシー keepsake done (${CHECKS} checks, ${FAIL} fail)`);
     { id: "g8d", slot: "weapon", name: "名無しの槍", reach: 2, dmg: 3 } as unknown as Item,                                                   // baseName の無い超旧形
     { id: "g8e", slot: "relic", name: "謎の石", baseName: "謎の石", relic: "nope", proc: "nope" } as unknown as Item,                          // 知らない遺物・発動効果
     { id: "g8f", slot: "bag", name: "底なしの袋", baseName: "底なしの袋", capacity: 3, affix: "nope", enchant: 2 },                             // 鞄に銘と強化（今の規則では作れない形）
-    { id: "g8g", slot: "armor", name: "ただならぬ気配の防具", baseName: "幻の名品", unique: "mw_unknown", reduce: 2, unidentified: true },     // 知らない名品（表は 2c）
+    { id: "g8g", slot: "armor", name: "ただならぬ気配の防具", baseName: "幻の名品", unique: "mw_unknown", reduce: 2, unidentified: true },     // 知らない名品（表に無い id）
   ];
   for (let seed = 1; seed <= 12; seed++) {
     const base = buildRichWorld(seed * 17 + 3);
@@ -194,7 +194,7 @@ console.log(`  レガシー keepsake done (${CHECKS} checks, ${FAIL} fail)`);
           for (const key of [mods.weapon, mods.armor]) ok(key === null || (scene === "dive" && effectAffixKeys().includes(key)), `${tag}: ${it.id} の、表に無い銘が効いた（${key}）`);
           for (const t of GEAR_TRIGGERS) affixEffect(mods, t);
           ok(fin(counterWindow(mods, "dodge")) && fin(counterWindow(mods, "ranged_dodge")) && fin(counterWindow(mods, "parry")) && fin(parryDivisor(mods, "plain")) && fin(parryDivisor(mods, "charge")), `${tag}: ${it.id} の好機の長さ・受け流しの割る数が数でない`);
-          meleeAffix(mods, { targetHp: 1, targetMaxHp: 1, selfHp: 1, selfMaxHp: 1, boss: undefined });
+          meleeAffix(mods, { targetHp: 1, targetMaxHp: 1, selfHp: 1, selfMaxHp: 1, byWall: true, boss: undefined });
           for (const sl of [null, "weapon", "armor", "relic", "bag"] as const) onGearChanged({ counterTurns: 3, nimbleStep: true, lungeCritTurns: 2 }, mods, sl);
         }
       } catch (e: any) { bad(`${tag}: ${it.id} で throw: ${e.message}`); }

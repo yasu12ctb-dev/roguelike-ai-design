@@ -16,13 +16,13 @@ import { computeVariation, exposureGain, QUIRK_THRESHOLDS } from "../variation.t
 import { computeEcho, type Echo, type EchoKind } from "../echo.ts";
 import {
   maxHp, meleeDmg, heartFactor, xpToNext, xpForKill, statsLine,
-  STAT_KEYS, STAT_LABEL, HP_PER, packCapacity, STASH_CAP, STASH_CAP_MANOR, LOADOUT_CAP, BASE_STATS,
+  STAT_KEYS, STAT_LABEL, HP_PER, packCapacity, packUsed, packFits, packFitsAfterDrop, consumableSlots, STASH_CAP, STASH_CAP_MANOR, LOADOUT_CAP, BASE_STATS,
   armorReduce, effectiveReason, equipExposure,
   DEPTH_SEAL_AT, ABYSS_DEPTH, RELIC_EXPOSURE_PER_TURN, RELIC_PURSUER_EVERY, RELIC_PURSUER_CAP,
 } from "../progression.ts";
 import { SPELLS, spellByKey, warpDamage } from "../spells.ts";
-import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, itemPower, visibleLabel, visibleShort, visibleValue, visiblePower, appraisalFee, canEquip, sellPrice, SMITH_SELL_MUL, MERCHANT_SELL_MUL, oddmentsTier, oddmentsPrice, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
-import { equipItem, unequipItem, identifyOwned } from "../armory.ts";
+import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, forgeUnidentifiedUnique, isLordUnique, baseList, itemPower, visibleLabel, visibleShort, visibleValue, visiblePower, appraisalFee, canEquip, sellPrice, SMITH_SELL_MUL, MERCHANT_SELL_MUL, oddmentsTier, oddmentsPrice, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
+import { equipItem, unequipItem, identifyOwned, stowGear, lordGift, lordGiftOpen } from "../armory.ts";
 import { gearMods, affixEffect, counterWindow, parryAffix, parryDivisor, meleeAffix, lungeCritGrant, nimbleGrant, nimbleCooldown, onGearChanged, type GearMods, type GearScene, type ParriedAttack } from "../gear-effects.ts";
 import { ARTIFACT_MIN_DEPTH, rollArtifact, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../loot.ts";
 import {
@@ -35,7 +35,7 @@ import { selectStorylet, applyEffects, selectDungeonStorylet, applyDungeonEffect
 import { meetActor, mintActor, rememberActor, pickRosterActor, fossilNames } from "../actors.ts";
 import {
   generateOffers, generateNobleOffers, acceptQuest, activeQuests, doneQuests, claimQuest,
-  onReachDepth, onRediscoverFossil, onPlunderFossil, onSlayBoss, onKillMonster, onRescueDelver, onEscortArrive, failEscortQuest,
+  questHave, questPick, onReachDepth, onRediscoverFossil, onPlunderFossil, onSlayBoss, onKillMonster, onRescueDelver, onEscortArrive, failEscortQuest,
   type QuestTemplates, type MonsterLite, type OfferOpts,
 } from "../quests.ts";
 import storyletsJson from "../../content/storylets.json";
@@ -59,7 +59,7 @@ import { createSettingHandlers } from "./settings-handlers.ts";
 import {
   genFloor, genRaidField, placeFossil, computeFov, planMonsters, resolveMonsters, tileAt, mapIdx, spawnPursuer, spawnWanderer,
   planCompanion, resolveCompanion, randomFloorAway, inBounds, companionMaxHp, companionDmg, companionReduce, scaleKind,
-  bfsPath, reachableSet, nearestReachable, monsterCanReach, canBurstReach, isBossDepth, baseCount,
+  bfsPath, reachableSet, nearestReachable, monsterCanReach, canBurstReach, isBossDepth, lordSection, besideWall, baseCount,
   VIEW_W, VIEW_H, MONSTER_KINDS, MONSTER_HARDCAP, WANDER_EVERY, WANDER_FLOOR_CAP,
   type Floor, type Pos, type Chest, type Monster, type CompanionEntity, type DownedActor, type DelverActor, type Shrine,
 } from "../dungeon.ts";
@@ -1101,7 +1101,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     if (i < 0) return null;
     const incoming = bag[i], outgoing = world.current.equipment.weapon;
     if (!wear(incoming).ok) return null;
-    bag.splice(i, 1); if (outgoing) bag.push(outgoing);
+    bag.splice(i, 1); if (outgoing) stowGear(world, outgoing);
     trialStats.swaps++;
     updateStatus();
     await turnPass(); // 戦闘中の持ち替え＝一手消費（敵が動く）＝本体の戦闘中スワップと同じコスト
@@ -1111,21 +1111,23 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   trialStats: () => trialStats ? { ...trialStats } : null,
   // ---- 段階2（2a）の鑑定 E2E 用（tools/e2e-identify.mjs）。未鑑定の品は本物の抽選から引く＝旗を立てる口を増やさない（G4・G5）。 ----
   idPickup: (base: string, affix: string | null, enc = 0) => { const it = idTestGear(base, affix, enc); if (!it || busy) return false; pendingDrops.push(it); void handleDrops(); return true; }, // 本物の拾い物の窓を開く
-  idStow: (base: string, affix: string | null, enc = 0, n = 1) => { const ch = world.current; if (!ch) return 0; for (let i = 0; i < n; i++) { const it = idTestGear(base, affix, enc); if (it) (ch.gearBag ??= []).push(it); } return ch.gearBag?.length ?? 0; },
-  idFill: (base: string, affix: string | null, enc = 0) => { const ch = world.current; if (!ch) return 0; while (packUsed(ch) < packCapacity(ch)) { const it = idTestGear(base, affix, enc); if (!it) break; (ch.gearBag ??= []).push(it); } return ch.gearBag?.length ?? 0; },
+  idStow: (base: string, affix: string | null, enc = 0, n = 1) => { const ch = world.current; if (!ch) return 0; for (let i = 0; i < n; i++) { const it = idTestGear(base, affix, enc); if (it) stowGear(world, it); } return ch.gearBag?.length ?? 0; },
+  idFill: (base: string, affix: string | null, enc = 0) => { const ch = world.current; if (!ch) return 0; for (;;) { const it = idTestGear(base, affix, enc); if (!it || !packFits(ch, it)) break; stowGear(world, it); } return ch.gearBag?.length ?? 0; },
   idReset: (gold = 500, tomes = 0) => { const ch = world.current; if (!ch) return; ch.gearBag = []; world.stashGear = []; ch.gold = gold; ch.inventory = tomes ? [{ key: "idscroll", qty: tomes }] : []; world.homeUnlocked = true; updateStatus(); },
   idTryEquip: (base: string, affix: string | null, enc = 0) => { const it = idTestGear(base, affix, enc); return it ? wear(it).ok : null; }, // 試験用の入口も equipItem を通る＝未鑑定は断られる
   idOpen: (which: string) => {
     const ch = world.current; if (!ch || busy) return false;
     if (which === "gear") void gearSheet(ch); else if (which === "appraise") void appraiseShop(); else if (which === "smithSell") void smithSell();
-    else if (which === "homeDeposit") void homeDeposit(); else if (which === "homeView") void homeView(); else if (which === "oddmentsBuy") void oddmentsBuy(); else return false;
+    else if (which === "homeDeposit") void homeDeposit(); else if (which === "homeView") void homeView(); else if (which === "oddmentsBuy") void oddmentsBuy();
+    else if (which === "homeWithdraw") void homeWithdraw(); else if (which === "guild") void questBoard(); else if (which === "tavern") void questBoard("tavern"); else if (which === "events") void eventsScreen();
+    else if (which === "surface") void surfaceReturn(); else if (which === "retire") void retireFlow(); else return false; // 名品と依頼の E2E（2c）：どれも本体の入口そのもの
     return true;
   },
   idSeed: (n: number) => { rng = makeRng(n >>> 0); return true; }, // 棚の抽選を再現できるように、画面側の乱数の種を固定する
   idState: () => {
     const ch = world.current; if (!ch) return null;
-    const row = (it: Item) => ({ name: it.name, base: it.baseName, affix: it.affix ?? null, enchant: it.enchant ?? 0, hidden: !!it.unidentified });
-    return { gold: ch.gold, busy, used: packUsed(ch), cap: packCapacity(ch), tomes: (ch.inventory ?? []).find((x) => x.key === "idscroll")?.qty ?? 0,
+    const row = (it: Item) => ({ name: it.name, base: it.baseName, affix: it.affix ?? null, enchant: it.enchant ?? 0, hidden: !!it.unidentified, unique: it.unique ?? null, history: it.history ?? null });
+    return { gold: ch.gold, gifts: [...(world.lordGifts ?? [])], gen: world.generation, dive: world.diveCount ?? 0, pending: pendingDrops.length, busy, used: packUsed(ch), cap: packCapacity(ch), tomes: (ch.inventory ?? []).find((x) => x.key === "idscroll")?.qty ?? 0,
       equipped: (["weapon", "armor", "relic", "bag"] as ItemSlot[]).map((sl) => ch.equipment[sl]).filter((x): x is Item => !!x).map(row), bag: (ch.gearBag ?? []).map(row), stash: (world.stashGear ?? []).map(row) };
   },
   // ---- 段階2（2b）の銘の挙動 E2E 用（tools/e2e-affix.mjs）。装備の付け外しは本体と同じ入口（wear・doff）を通る。量や判定は足さない。 ----
@@ -1151,7 +1153,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   },
   afxWear: (base: string, affix: string | null, enc = 0) => { const it = forgeItem(base, affix, enc); return it && world.current && wear(it).ok ? it.name : null; },
   afxDoff: (slot: ItemSlot) => doff(slot)?.name ?? null,
-  afxStow: (base: string, affix: string | null, enc = 0) => { const it = forgeItem(base, affix, enc); if (!it || !world.current) return null; (world.current.gearBag ??= []).push(it); return it.name; }, // 荷物へ入れるだけ（装備しない）
+  afxStow: (base: string, affix: string | null, enc = 0) => { const it = forgeItem(base, affix, enc); if (!it || !stowGear(world, it)) return null; return it.name; }, // 荷物へ入れるだけ（装備しない）
   afxSpawn: (dx: number, dy: number, o: { hp?: number; maxHp?: number; dmg?: number; boss?: "elite" | "area" | "gate"; key?: string; ranged?: boolean; poison?: [number, number] } = {}) => {
     if (!floor) return null;
     const base = (o.ranged ? MONSTER_KINDS.find((k) => k.ability === "ranged") : MONSTER_KINDS.find((k) => k.key === (o.key ?? "rat"))) ?? MONSTER_KINDS[0];
@@ -1192,9 +1194,10 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   afxMons: () => (floor?.monsters ?? []).map((m) => ({ id: m.id, alive: m.hp > 0, dx: m.x - player.x, dy: m.y - player.y, x: m.x, y: m.y, hp: m.hp, maxHp: m.kind.hp, weak: m.weak ?? 0, stunned: m.stunned ?? 0, intent: m.intent?.type ?? null })),
 }; } catch {}
 let afxHome: { f: Floor; x: number; y: number } | null = null; // 銘の E2E の足場（afxArena が、階ごとに1つ決める）
-/** 鑑定 E2E 用：指定の（基・銘・強化）の品。銘つきは、本物の抽選（奇物堂と同じ「必ず銘つき」）から同じ組が出るまで引く＝未鑑定のまま返る。 */
+/** 鑑定 E2E 用：指定の（基・銘・強化）の品。銘に "?" を渡すと、未鑑定の名品（宝箱・主と同じ作り方）。銘つきは、本物の抽選（奇物堂と同じ「必ず銘つき」）から同じ組が出るまで引く＝未鑑定のまま返る。 */
 function idTestGear(base: string, affix: string | null, enc: number): Item | null {
   if (!affix) return forgeItem(base, null, enc);
+  if (affix === "?") return forgeUnidentifiedUnique(baseList().find((b) => b.name === base)?.unique ?? "", enc);
   for (let s = 1; s <= 400; s++) {
     const r = makeRng(0x1d000000 + s);
     for (let n = 0; n < 40; n++) for (let depth = 1; depth <= 50; depth++) { const it = rollItem(depth, r, { affixed: true }); if (it.baseName === base && it.affix === affix && (it.enchant ?? 0) === enc) return it; }
@@ -1972,10 +1975,9 @@ async function questBoard(board: "guild" | "noble" | "tavern" = "guild") {
   busy = true;
   const ch = world.current!;
   // fetch（納品）／contraband（密売）：袋に必要点数が揃った active を done に昇格（受取時に消費）。開板時に一度判定。
-  //   fetch＝指定スロットの武具/遺物／contraband＝未鑑定の品（正体の知れぬ品）。predicate だけ違う同型。
+  //   fetch＝指定スロットの武具/遺物／contraband＝未鑑定の品（正体の知れぬ品）。数え方・選び方は quests.ts の questHave・questPick（名品は数えない・選ばない）。
   for (const q of activeQuests(world)) {
-    if ((q.kind === "fetch" || q.kind === "contraband") &&
-      (ch.gearBag ?? []).filter((it) => questItemMatch(q, it)).length >= (q.need ?? 1)) q.status = "done";
+    if ((q.kind === "fetch" || q.kind === "contraband") && questHave(q, ch.gearBag).have >= (q.need ?? 1)) q.status = "done";
   }
   // 掲示は開板時に一度だけ生成（rng を消費するため・タップごとに引き直さない）。受注済みは taken で表示から除く。
   // 謁見の間（noble）＝統治者の大命のみ。ギルド（guild）＝多様な依頼を盤面 size まで掲示＋（noble_ack 後は）大命も相乗り。
@@ -1995,10 +1997,9 @@ async function questBoard(board: "guild" | "noble" | "tavern" = "guild") {
   // 受取（達成済）：報酬・秘宝・折半・年代記の処理は従来どおり（見た目だけ改善）。
   const claimRun = (q: Quest) => {
     if (q.kind === "fetch" || q.kind === "contraband") { // 納品/密売：受取時に袋から need 点（安い順）を渡す。売却済み等で足りなければ差し戻す。
-      const bag = ch.gearBag ?? [];
-      const matches = bag.filter((it) => questItemMatch(q, it)).sort((a, b) => visibleValue(a) - visibleValue(b));
-      if (matches.length < (q.need ?? 1)) { q.status = "active"; log("納める品が足りない。もう一度深みで見つけてこよう。", "warn"); return; }
-      for (let n = 0; n < (q.need ?? 1); n++) { const it = matches.shift()!; const idx = bag.indexOf(it); if (idx >= 0) bag.splice(idx, 1); }
+      const give = questPick(q, ch.gearBag);
+      if (!give) { q.status = "active"; log("納める品が足りない。もう一度深みで見つけてこよう。", "warn"); return; }
+      ch.gearBag = (ch.gearBag ?? []).filter((it) => !give.includes(it));
       dedupeGearBag(ch);
       if (q.kind === "contraband") { // 密売＝呪物を運んだ代償の深蝕（need 点ぶん・鑑定せず引き取らせた報い）
         addExp(CONTRABAND_EXPOSURE * (q.need ?? 1));
@@ -2013,9 +2014,9 @@ async function questBoard(board: "guild" | "noble" | "tavern" = "guild") {
     chronicle(world, "legend", `${ch.name}が${q.patron === "noble" ? "貴族街の大命" : "依頼"}「${q.title}」を果たした。`, [ch.id]);
     // 高難度大命の固有報酬（4-14G→2026-07-03）：秘宝を1点授与＝終盤の入手経路＋一度きりの称号。
     if (q.rewardRelic) {
-      const art = rollArtifact(Math.max(ARTIFACT_MIN_DEPTH, q.targetDepth ?? ABYSS_DEPTH), rng);
+      const art = rollArtifact(Math.max(ARTIFACT_MIN_DEPTH, q.targetDepth ?? ABYSS_DEPTH), rng, { known: true }); // 人が渡す品＝鑑定済み
       if (art) {
-        ch.gearBag ??= []; ch.gearBag.push(art); dedupeGearBag(ch);
+        stowGear(world, art); dedupeGearBag(ch);
         sfx("seal"); log(`統治者より秘宝「${visibleLabel(art)}」を賜った（袋へ）。`, "cue");
         if (!ch.traits.includes("統治者の覇者")) ch.traits.push("統治者の覇者");
       }
@@ -2135,7 +2136,7 @@ async function oddmentsBuy() {
   const tier = oddmentsTier(ch.level);
   const stock = [0, 1, 2].map(() => rollItem(tier, rng, { boss: true, affixed: true })); // 必ず銘つき＝必ず未鑑定
   const price = oddmentsPrice(tier); // 一律＝どの銘かを値段から読ませない
-  if (packUsed(ch) >= packCapacity(ch)) {
+  if (!packFits(ch, stock[0])) { // 棚の品はどれも未鑑定＝入るかどうかは同じ
     await sheet({ text: "クオは布を畳む。「荷物がいっぱいだろう。先に整理しておいで」。", meta: "奇物堂 ── 異物を買う", options: ["わかった"] });
     busy = false; return;
   }
@@ -2224,9 +2225,9 @@ async function smithBuyKind(slot: "weapon" | "armor") {
   if (i < 0 || i >= stock.length) return;
   const it = stock[i], price = prices[i];
   if (ch.gold < price) { busy = true; await sheet({ text: "金貨が足りない。", options: ["出直す"] }); busy = false; return; }
-  if (packUsed(ch) >= packCapacity(ch)) { busy = true; await sheet({ text: `荷物がいっぱいだ（${packUsed(ch)}/${packCapacity(ch)}）。整理してから出直そう。`, options: ["わかった"] }); busy = false; return; }
+  if (!packFits(ch, it)) { busy = true; await sheet({ text: `荷物がいっぱいだ（${packUsed(ch)}/${packCapacity(ch)}）。整理してから出直そう。`, options: ["わかった"] }); busy = false; return; }
   ch.gold -= price; // 購入＝装備せず荷物へ（旧装備の消失バグ修正・2026-06-29）。武具屋の品は無銘・無強化の基＝初めから鑑定済み。
-  (ch.gearBag ??= []).push(it); dedupeGearBag(ch);
+  stowGear(world, it); dedupeGearBag(ch);
   sfx("buy");
   log(`${it.name} を買って荷物に入れた（−${price}金貨／所持 ${ch.gold}）。装備は「装備・荷物を見る」から。`);
   save();
@@ -2522,12 +2523,11 @@ async function cultLore(which: "gospel" | "rite") {
 // ---------- 持ち物（4-10G／Phase1：消耗品＋容量＝レベル。道具屋で購入・潜行中に使用） ----------
 /** 消耗品の使用枠数（同種はスタックなので枠は増えない）。 */
 function invSlotsUsed(ch: Character): number { return ch.inventory?.length ?? 0; }
-/** 統一バッグ（荷物）の使用量＝消耗品の枠数＋拾った武具の点数。容量は packCapacity と比較。 */
-function packUsed(ch: Character): number { return (ch.inventory?.length ?? 0) + (ch.gearBag?.length ?? 0); }
+// 荷物の使用量と、入るかどうかの判定は progression.ts（packUsed・packFits・packFitsAfterDrop・consumableSlots）。
 /** 消耗品を1つ荷物へ。同種はスタック、荷物に空きが無ければ false（武具と枠を共有）。 */
 function addConsumable(ch: Character, key: string): boolean {
-  // 新規枠の上限＝荷物の空き（packCapacity − 武具袋の点数）。既存枠へのスタックは grantConsumable が無条件で許す。
-  return grantConsumable(ch, key, packCapacity(ch) - (ch.gearBag?.length ?? 0));
+  // 新規枠の上限＝容量から、武具が使っている枠を引いた数。既存枠へのスタックは grantConsumable が無条件で許す。
+  return grantConsumable(ch, key, consumableSlots(ch));
 }
 /** 報酬の消耗品が荷物満杯で入らなかったとき、「何かを捨てて入れ替える／諦める」を出す（テストプレイFB＝諦めるだけにしない）。
  *  荷物枠は消耗品スタック（同種は1枠）＋拾った武具（1点1枠）の共有。新規消耗品の枠を空けるには、いずれか1つを手放す。 */
@@ -2540,7 +2540,7 @@ async function swapForReward(ch: Character, key: string): Promise<void> {
     name: `${consumableByKey(s.key)?.name ?? s.key}（×${s.qty}）`,
     drop: () => { ch.inventory = (ch.inventory ?? []).filter((x) => x !== s); },
   });
-  for (const it of ch.gearBag ?? []) drops.push({
+  for (const it of ch.gearBag ?? []) if (packFitsAfterDrop(ch, it, "consumable")) drops.push({ // 手放しても枠が空かない品は出さない
     name: visibleLabel(it),
     drop: () => { ch.gearBag = (ch.gearBag ?? []).filter((x) => x !== it); },
   });
@@ -2552,7 +2552,7 @@ async function swapForReward(ch: Character, key: string): Promise<void> {
   const i = r.pick - 1;
   if (i < 0 || i >= drops.length) { log(`${def.name} を手放した。`, "dim"); return; } // 諦める
   drops[i].drop();
-  addConsumable(ch, key); // 1枠空いたので必ず入る
+  grantConsumable(ch, key, Infinity); // 入る品だけを選択肢に出している＝必ず入る
   sfx("pickup", 0.1);
   log(`「${drops[i].name}」を手放し、${def.name} を持ち物に入れた。`, "dim");
   save();
@@ -2783,11 +2783,11 @@ async function homeWithdraw() {
     } else { // 装備→荷物へ移すだけ（強制装備スワップを廃止＝FB 2026-07-05「引き出しで装備と交換になり不便」）。
       // 迷宮の戦利品と同じ流れ＝荷物に入れ、装備は「装備・荷物を見る」から任意に。荷物が満杯なら整理を促す（消失なし）。
       const it = gear[i - st.length];
-      if (packUsed(ch) >= packCapacity(ch)) {
+      if (!packFits(ch, it)) {
         await sheet({ text: `荷物が一杯だ（${packUsed(ch)}/${packCapacity(ch)}）。先に持ち物を整理してから引き出そう。`, options: ["戻る"] });
         continue;
       }
-      ch.gearBag ??= []; ch.gearBag.push(it);
+      stowGear(world, it);
       world.stashGear = gear.filter((g) => g !== it);
       sfx("pickup"); log(`武具庫から ${visibleLabel(it)} を荷物に移した（装備は「装備・荷物を見る」から）。`, "dim"); updateStatus(); save();
     }
@@ -5492,8 +5492,8 @@ function flankedByAlly(m: Monster): boolean {
  *  会心（希少）＝斬光＋マイクロシェイク＋特大数字／挟撃（高頻度）＝控えめな楔＝頻度に合わせた強度。
  *  lunge（踏み込み・E）＝会心は乗らず counterTurns も消費しない（窓は残る）＝「貫いて離脱」と「刺し込む会心」の択。 */
 function meleeWithPositioning(base: number, mon: Monster, opts?: { lunge?: boolean }): { dmg: number; crit: boolean; flank: boolean } {
-  // 近接が当たった：狩りの・粘りの・鎮めの（倍率）／挟みの（挟撃の倍率）／初太刀の（会心）。条件の判定と量は engine（銘が無ければ素のまま）。
-  const fx = meleeAffix(curMods(), { targetHp: mon.hp, targetMaxHp: mon.kind.hp, selfHp: hp, selfMaxHp: world.current ? maxHp(world.current) : hp, boss: mon.boss });
+  // 近接が当たった：狩りの・粘りの・鎮めの・名品「崩し鶴嘴」（倍率）／挟みの（挟撃の倍率）／初太刀の（会心）。条件の判定と量は engine（銘が無ければ素のまま）。
+  const fx = meleeAffix(curMods(), { targetHp: mon.hp, targetMaxHp: mon.kind.hp, selfHp: hp, selfMaxHp: world.current ? maxHp(world.current) : hp, byWall: !!floor && besideWall(floor, mon.x, mon.y), boss: mon.boss });
   let dmg = fx.mul === 1 ? base : Math.round(base * fx.mul);
   const fromCounter = counterTurns > 0, fromLunge = lungeCritTurns > 0;
   const crit = !opts?.lunge && (fromCounter || fromLunge || fx.crit); // 踏み込みは会心が乗らない（枷）
@@ -6429,9 +6429,13 @@ function announceBossIntro(): void {
 }
 
 /** A3（Phase A）：主を越えた実感を一行だけ残す。討つ／鎮める／名を呼ぶのどの決着でも同じ文＝縁の有無で焦点の差が付かないようにする。
- *  区切りを越えた一行は段階3の野営地で入れる。 */
-function bossCrossed(): void {
+ *  区切りを越えた一行は段階3の野営地で入れる。
+ *  主の名品（段階2c）も、3つの決着が必ず通るここで待ち行列へ入れる。受け取れるかは engine が世界の印だけで決める（G14）。 */
+function bossCrossed(mon: Monster): void {
   log("主を越えた。", "cue");
+  const host = mon.fossilId ? world.fossils.find((f) => f.id === mon.fossilId)?.origin.name : undefined;
+  const gift = floor ? lordGift(world, lordSection(floor.depth, { abyss: inAbyss }), host) : null;
+  if (gift) { pendingDrops.push(gift); log(`主の去った跡に、${gift.name}が残されていた。`, "cue"); }
   updateBossMusic();
 }
 
@@ -6527,7 +6531,7 @@ async function handleBossResolve() {
       if (ch.exposure < before) log(`その手応えが、深みに削られた芯を人へ還す（深蝕 -${(before - ch.exposure).toFixed(2)}）。`, "dim");
       chronicle(world, "legend", `${ch.name}が深度${floor!.depth}で${boss.kind.name}に名を呼びかけ、安らかに送った。`, [ch.id, boss.fossilId]);
       if (isDoom) log(`${fossil?.origin.name ?? boss.kind.name}の堕ちゆく弧が、ここで静かに閉じた。`, "cue");
-      if (boss.boss === "area") { spawnReturnDoor(boss); bossCrossed(); } // A3/A4（Phase A）：名を呼ぶ決着でも越えた一行と曲の復帰を通す
+      if (boss.boss === "area") { spawnReturnDoor(boss); bossCrossed(boss); } // A3/A4（Phase A）：名を呼ぶ決着でも越えた一行と曲の復帰を通す
       recordCompanionFeat();
     } else if (r.pick === 2 && boss.fossilId) {
       sfx("intervene"); flashFx("still");
@@ -6536,7 +6540,7 @@ async function handleBossResolve() {
       log(`★ ${ch.name}は${boss.kind.name}を鎮めた。深みの底で、何かが静かになった。`, "warn");
       chronicle(world, "intervention", `${ch.name}が深度${floor!.depth}で${boss.kind.name}を鎮めた。`, [ch.id, boss.fossilId]);
       if (isDoom) log(`${fossil?.origin.name ?? boss.kind.name}の堕ちゆく弧が、ここで閉じた。`, "cue");
-      if (boss.boss === "area") { spawnReturnDoor(boss); bossCrossed(); } // 帰還の扉＝往復チェックポイント（v2・鎮めでも出現）＋A3/A4
+      if (boss.boss === "area") { spawnReturnDoor(boss); bossCrossed(boss); } // 帰還の扉＝往復チェックポイント（v2・鎮めでも出現）＋A3/A4
       recordCompanionFeat(); // 相棒と共にボスを鎮めた＝偉業（4-4E 昇格ゲート）
     } else {
       rewardKill(boss); // 討つ＝通常撃破（XP満額＋ドロップ＋legend＋abyss_boss 印）
@@ -6550,13 +6554,14 @@ async function handleBossResolve() {
 async function handleDrops() {
   if (!pendingDrops.length) return;
   busy = true;
-  while (pendingDrops.length) await equipPrompt(pendingDrops.shift()!);
+  while (pendingDrops.length) await equipPrompt(pendingDrops.shift()!, true);
   busy = false;
   save(); updateStatus(); draw();
 }
 
-/** 装備プロンプト（busy は呼び出し側が保持）。未鑑定の品は装備できない＝「荷物にしまう」「見送る」だけを出す（G5）。 */
-async function equipPrompt(item: Item) {
+/** 装備プロンプト（busy は呼び出し側が保持）。未鑑定の品は装備できない＝「荷物にしまう」「見送る」だけを出す（G5）。
+ *  queued＝手番末の待ち行列から来た品。主の名品はここからだけ来る（gearBagPush が、入れる直前に可否を確かめ直す）。 */
+async function equipPrompt(item: Item, queued = false) {
   const ch = world.current;
   if (!ch) return;
   const cur = ch.equipment[item.slot];
@@ -6577,7 +6582,7 @@ async function equipPrompt(item: Item) {
     if (item.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
     if (cur) await gearBagPush(cur); // 外した今の装備は袋へ（消失しない。満杯なら捨てる物を選ばせる）
   } else if (r.pick === 1 || r.pick === 2) { // 装備を断られた品（未鑑定）も、消さずに荷物へ回す
-    await gearBagPush(item);
+    await gearBagPush(item, queued);
   }
   save(); updateStatus(); // 装備変更を HUD に反映（槍⇔剣の踏み込みボタン表示など）
 }
@@ -6593,25 +6598,33 @@ function dedupeGearBag(ch: Character): void {
   if (cleaned.length !== bag.length) { ch.gearBag = cleaned; save(); } // 重複を実際に除いたら永続化
 }
 
-/** 拾った装備を袋へ。満杯なら入れ替え（古いものを置いていく）か見送りを選ばせる。 */
-async function gearBagPush(item: Item): Promise<void> {
+/** 拾った装備を袋へ。満杯なら入れ替え（古いものを置いていく）か見送りを選ばせる。
+ *  窓を全部閉じてから、置く・入れる（・主の名品の印）を、await を挟まずに行う（設計書 §3.3・§7）。 */
+async function gearBagPush(item: Item, queued = false): Promise<void> {
   const ch = world.current!;
   ch.gearBag ??= [];
   const cap = packCapacity(ch);
-  if (packUsed(ch) >= cap) { // 荷物（武具＋消耗品）が満杯＝何かを置くか見送る
+  // 主の名品は、受け取りの直前にもう一度、世界の印を確かめる（§4.0）。もう受け取っていれば、何も書かずに終える。
+  // 待ち行列の品にだけ行う＝外した装備や亡骸から取り戻した品を、ここで消さない。
+  const taken = () => queued && isLordUnique(item.unique) && !lordGiftOpen(world, item.unique!);
+  if (!packFits(ch, item)) { // 荷物（武具＋消耗品）が満杯＝何かを置くか見送る
+    const swaps = ch.gearBag.filter((g) => packFitsAfterDrop(ch, g, item)); // 置いても枠が空かない品（天秤の皿の品）は出さない
     const r = await sheet({
       text: `荷物がいっぱいだ（${packUsed(ch)}/${cap}）。\n武具を置いて、これを入れるか？（薬を減らすなら持ち物から）`,
       meta: "荷物 ── 満杯",
-      options: [...ch.gearBag.map((g) => `「${visibleLabel(g)}」を置いて入れ替える`), "これを見送る"],
+      options: [...swaps.map((g) => `「${visibleLabel(g)}」を置いて入れ替える`), "これを見送る"],
     });
     const i = r.pick - 1;
-    if (i < 0 || i >= ch.gearBag.length) { log(`${item.name} は置いていった。`, "dim"); return; }
-    const dropped = ch.gearBag.splice(i, 1)[0];
-    ch.gearBag.push(item);
+    if (i < 0 || i >= swaps.length) { log(`${item.name} は置いていった。`, "dim"); return; }
+    if (taken()) return;
+    const dropped = swaps[i];
+    ch.gearBag = ch.gearBag.filter((g) => g !== dropped);
+    stowGear(world, item);
     log(`「${visibleLabel(dropped)}」を置き、${item.name} を荷物に入れた。`, "dim");
     return;
   }
-  ch.gearBag.push(item);
+  if (taken()) return;
+  stowGear(world, item);
   sfx("pickup");
   log(`${item.name} を荷物にしまった（${packUsed(ch)}/${cap}）。街の武具屋か、迷宮の行商人に売れる。`, "dim");
 }
@@ -7315,7 +7328,7 @@ function rewardKill(mon: Monster, killLine?: string) {
     sfx("boss_down");
     flashFx("warp");
     log(`★ ${mon.kind.name}を打ち倒した！`, "warn");
-    if (mon.boss === "area") bossCrossed(); // A3/A4（Phase A）：越えた一行＋曲を迷宮へ戻す（縁なしの主＝3択シートを通らない経路もここで拾う）
+    if (mon.boss === "area") bossCrossed(mon); // A3/A4（Phase A）：越えた一行＋曲を迷宮へ戻す（縁なしの主＝3択シートを通らない経路もここで拾う）
     chronicle(world, "legend", `${ch.name}が深度${floor!.depth}で${mon.kind.name}を打ち倒した。`, [ch.id]);
     // 武具（loot.ts）：主と関所は確定、中ボスは高確率。主は深度20から秘宝も（手番末の装備プロンプトへ）
     const { gear, artifact } = rollBossGear(floor!.depth, mon.boss, rng, gearTrail);
@@ -7355,9 +7368,8 @@ function rollKillLoot(mon: Monster, trail: GearTrail): void {
   }
   const it = rollKillGear(floor, mon, rng, trail);
   if (it) { // 武具：荷物へ（消耗品と共有の容量制）
-    ch.gearBag ??= [];
-    if (packUsed(ch) < packCapacity(ch)) { // 空きがあれば低摩擦の自動収納（従来どおり）
-      ch.gearBag.push(it); sfx("pickup", 0.1);
+    if (packFits(ch, it)) { // 空きがあれば低摩擦の自動収納（従来どおり）
+      stowGear(world, it); sfx("pickup", 0.1);
       log(`亡骸が ${visibleLabel(it)} を遺していた（荷物 ${packUsed(ch)}/${packCapacity(ch)}）。`, "dim");
     } else { // 満杯でも捨てない＝手番のあとに装備/入替/見送りを選ぶ（宝箱/ボスと同じ pendingDrops→handleDrops 経路）
       pendingDrops.push(it); sfx("pickup", 0.1);
@@ -8695,7 +8707,7 @@ async function manageBagGear(ch: Character, item: Item): Promise<boolean> {
     sfx("equip");
     log(`${item.name} を装備した（${itemPower(item)}）。${combat ? "――一手かけた。" : ""}`);
     if (item.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
-    if (cur) { (ch.gearBag ??= []).push(cur); log(`外した「${visibleLabel(cur)}」は荷物へ。`, "dim"); }
+    if (cur) { stowGear(world, cur); log(`外した「${visibleLabel(cur)}」は荷物へ。`, "dim"); }
     save();
     updateStatus(); // 装備変更を HUD に反映（槍⇔剣の踏み込みボタン表示など）
     return combat;
@@ -8739,13 +8751,13 @@ async function swapSlot(ch: Character, slot: ItemSlot): Promise<boolean> {
     const chosen = matches[i];
     if (!wear(chosen.it).ok) return false;
     bag.splice(chosen.idx, 1);
-    if (cur) bag.push(cur);
+    if (cur) stowGear(world, cur);
     sfx("equip");
     log(`${chosen.it.name} を装備した（${itemPower(chosen.it)}）。${combat ? "――一手かけた。" : ""}`, "cue");
     if (chosen.it.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
   } else {
     if (!cur) return false;
-    doff(slot); bag.push(cur);
+    doff(slot); stowGear(world, cur);
     sfx("equip");
     log(`${cur.name} を外して袋にしまった。${combat ? "――一手かけた。" : ""}`, "dim");
   }
@@ -8804,10 +8816,10 @@ async function spellCodex(ch: Character) {
 }
 
 // 依頼の達成条件を一行で明示する（ステータス画面／ギルド board 共用）。目標深度・回収対象を data から導出。
-/** 納品系（fetch/contraband）の「袋のこの品が納品対象か」判定。fetch＝指定スロット／contraband＝未鑑定の品（正体の知れぬ品）。 */
-function questItemMatch(q: Quest, it: Item): boolean {
-  if (q.kind === "contraband") return !!it.unidentified; // 密売＝正体の知れぬ品（スロット不問）
-  return it.slot === q.targetKind; // fetch＝指定スロット
+/** 納品・密売の進捗。数え方は quests.ts の questHave だけ（達成の判定と必ず同じ数になる）。名品を持っているときだけ、断りを添える。 */
+function questProgress(q: Quest): { count: string; note: string } {
+  const { have, barred } = questHave(q, world.current?.gearBag);
+  return { count: `〔${Math.min(have, q.need ?? 1)}/${q.need ?? 1}〕`, note: barred ? "（名品は納められない）" : "" };
 }
 
 function questConditionLine(q: Quest): string {
@@ -8831,8 +8843,8 @@ function questConditionLine(q: Quest): string {
       return `依頼人「${q.targetKind ?? "同行者"}」を生かして深度${q.targetDepth ?? "?"}まで連れて行く`;
     case "fetch": {
       const label: Record<string, string> = { weapon: "武具（武器）", armor: "武具（防具）", relic: "遺物", bag: "鞄" };
-      const have = (world.current?.gearBag ?? []).filter((it) => it.slot === q.targetKind).length;
-      return `〔${Math.min(have, q.need ?? 1)}/${q.need ?? 1}〕${label[q.targetKind ?? ""] ?? "指定の品"}を持ち帰り納品する`;
+      const p = questProgress(q);
+      return `${p.count}${label[q.targetKind ?? ""] ?? "指定の品"}を持ち帰り納品する${p.note}`;
     }
     case "plunder": {
       const f = q.targetFossilId ? world.fossils.find((x) => x.id === q.targetFossilId) : undefined;
@@ -8840,8 +8852,8 @@ function questConditionLine(q: Quest): string {
       return `深度${q.targetDepth ?? "?"}付近で「${who}」の亡骸を暴き、遺品を剥ぐ（冒涜＝深蝕を負う）`;
     }
     case "contraband": {
-      const have = (world.current?.gearBag ?? []).filter((it) => it.unidentified).length;
-      return `〔${Math.min(have, q.need ?? 1)}/${q.need ?? 1}〕正体の知れぬ品を鑑定せず故買屋へ密売する`;
+      const p = questProgress(q);
+      return `${p.count}正体の知れぬ品を鑑定せず故買屋へ密売する${p.note}`;
     }
     default:
       return q.desc || "（条件不明）";

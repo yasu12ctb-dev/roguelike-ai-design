@@ -79,6 +79,10 @@ export function isGateDepth(depth: number): boolean {
 export function areaBossAt(depth: number, opts?: { abyss?: boolean }): boolean {
   return isBossDepth(depth) && !opts?.abyss;
 }
+/** 越えた主が、第いくつの区切りの主か（1＝深度1〜10の主）。区切りの主が立たない階・奉献の潜行は 0。 */
+export function lordSection(depth: number, opts?: { abyss?: boolean }): number {
+  return areaBossAt(depth, opts) ? depth / SEGMENT_LEN : 0;
+}
 /** 省略できない個体（主・関所・深淵の主）の数。通常敵の目標数から先に枠を空ける。 */
 export function requiredSlots(depth: number, opts?: { abyss?: boolean }): number {
   return (areaBossAt(depth, opts) ? 1 : 0) + (isGateDepth(depth) ? 1 : 0) + (opts?.abyss ? 1 : 0);
@@ -365,6 +369,9 @@ export interface Floor {
 export const mapIdx = (f: Floor, x: number, y: number) => y * f.w + x;
 export const inBounds = (f: Floor, x: number, y: number) => x >= 0 && y >= 0 && x < f.w && y < f.h;
 export const tileAt = (f: Floor, x: number, y: number): Tile => (inBounds(f, x, y) ? f.tiles[mapIdx(f, x, y)] : 0);
+/** 上下左右のどれかが壁か（盤の外も壁とみなす。斜めは見ない）。名品「崩し鶴嘴」の条件。 */
+export const besideWall = (f: Floor, x: number, y: number): boolean =>
+  tileAt(f, x + 1, y) !== 1 || tileAt(f, x - 1, y) !== 1 || tileAt(f, x, y + 1) !== 1 || tileAt(f, x, y - 1) !== 1;
 
 // ---------- フロア生成（部屋＋L字通路。順次接続なので必ず連結） ----------
 interface Room { x: number; y: number; w: number; h: number; }

@@ -178,6 +178,7 @@ export function migrateWorld(w: World): World {
   if (typeof w.eraClock !== "number") w.eraClock = 0;   // 世界クロックのアキュムレータ：欠落は0
   if (typeof w.aurelChapter !== "number") w.aurelChapter = 0; // メインの縦糸「アウレルの遺した問い」（4-15）：欠落は序章前＝旧セーブは書記訪問から始まる
   if (!Array.isArray(w.echoes)) w.echoes = []; // 残響召喚の遺灰（4-10I）：欠落は空で補完
+  if (!Array.isArray(w.lordGifts)) w.lordGifts = []; // 主の名品の受け取りの印（段階2c）：欠落は空で補完
   if (!Array.isArray(w.keepsakes)) w.keepsakes = []; // 拾得品の蒐集（読み物コレクション）：欠落は空で補完
   else for (const k of w.keepsakes as any[]) { // 旧形式 {title,story,gen,depth} → {id,gen,depth,title}（本文複製を廃し id 参照へ・v0.54.0）
     if (k && typeof k.id !== "string") {
@@ -260,6 +261,7 @@ export function newWorld(seed: number): World {
     homeUnlocked: false, // 自宅は初期未所持＝銀昇格で「倒れた冒険者の家を継ぐ」（4-10C）。明示 false＝再読込でも未解禁を保つ。
     seals: [],
     ascended: 0,
+    lordGifts: [],
     keepsakes: [],
     eraBeats: 0,        // 世界時間の加算分（4-14G 層1）：新規は0＝worldTime==generation から開始
     eraClock: 0,        // 世界クロックのアキュムレータ

@@ -40,6 +40,7 @@ export interface World {
   manorUnlocked?: boolean;      // 貴族街の館（4-14G 層4・終盤メタ）：奉献 or 高家格で自宅が館へ格上げ（保管庫拡張＋系譜の間荘厳化＋相続枠増）。任意＝旧セーブ非破壊。
   aurelChapter?: number;        // メインの縦糸「アウレルの遺した問い」の章（0..6・World蓄積＝世代越え・4-15）。答えは出さない謎の背骨。任意＝旧セーブ非破壊。
   echoes?: EchoAsh[];           // 残響召喚の遺灰（4-10I）：神話極の化石を鎮魂して得る。潜行で1回展開＝強めの一時味方。世代越え。任意＝旧セーブ非破壊。
+  lordGifts?: string[];         // 主から受け取った名品の id。足すだけ（書くのは armory.ts の stowGear だけ）。世界ごとに1回の印（G14）
   keepsakes?: Keepsake[];       // 拾得品の蒐集（読み物コレクション・書記の館で再読）。世代を越えて堆積する好古の棚。任意＝旧セーブ非破壊。
   difficulty?: Difficulty;      // 難易度モード（4-11H）。新規ワールド開始時に固定（途中変更なし）。未設定/旧セーブ＝easy＝現行数値。
 }
@@ -138,7 +139,7 @@ export interface Item {
   baseName: string;         // 基(base)の名（例 "長剣"）。名品は名品の名前
   affix?: string;           // 銘(affix)の key（AFFIXES）。数字ではなく挙動を表す。無銘なら未設定
   enchant?: number;         // 強化度 +N（武器/防具）。+0 なら未設定
-  unique?: string;          // 名品の id（例 "mw_pick"）。名品でなければ未設定（枠と表は 2c）
+  unique?: string;          // 名品の id（例 "mw_pick"）。名品でなければ未設定（表は items.ts）
   engraved?: boolean;       // 銘が刻銘で付いたものなら true（2d）
   history?: ItemHistory[];  // 来歴（最大8。2d）
 }

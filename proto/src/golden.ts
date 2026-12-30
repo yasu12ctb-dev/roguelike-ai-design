@@ -8,7 +8,7 @@ import { makeRng } from "./rng.ts";
 import { newWorld, createCharacter, fossilizeCurrent, advanceArcs } from "./world.ts";
 import { genFloor, planMonsters, resolveMonsters } from "./dungeon.ts";
 import { xpToNext, xpForKill, maxHp } from "./progression.ts";
-import { rollItem, visibleValue, dropTableNames, affixTableRows } from "./items.ts";
+import { rollItem, visibleValue, dropTableNames, affixTableRows, uniqueTableRows } from "./items.ts";
 import { rollBossGear, rollChest, rollKillGear, type GearTrail } from "./loot.ts";
 import { SPELLS, warpDamage } from "./spells.ts";
 import { depthBand, exposureGain } from "./variation.ts";
@@ -114,7 +114,8 @@ function gMonsterAI(): string {
 /** ⑤ アイテム抽選：基名×slot×銘のキー×enchant×未鑑定×名品の id×価値（整数）を固定 seed で。
  *  段階2の 2a で作り直した（docs/stage-2-items-design.md §9.7）＝銘が数字から挙動へ変わり、未鑑定で出るのは銘つきだけになった。
  *  (a) 抽選した品ごとの基・銘・強化・未鑑定・名品 (b) 銘の表（キー・名・類・対象・出はじめ・重み・深蝕）(c) ドロップ表そのもの。
- *  (c) が要る理由＝抽選の標本だけでは minDepth の変更を取り逃がす（v0.175.0 の実測）。名品の表は 2c で足す。 */
+ *  (c) が要る理由＝抽選の標本だけでは minDepth の変更を取り逃がす（v0.175.0 の実測）。
+ *  (d) 名品の表（id・基・枠・数字・区切り・入手先。2c で追加）。 */
 function gItems(): string {
   const r = new Rec();
   for (const seed of [20260612, 5]) {
@@ -129,6 +130,7 @@ function gItems(): string {
     }
   }
   for (const row of affixTableRows()) r.add(row);
+  for (const row of uniqueTableRows()) r.add(row);
   for (let depth = 1; depth <= 50; depth++) {
     r.add(depth, dropTableNames(depth).join(","), dropTableNames(depth, { boss: true }).join(","));
   }
@@ -139,8 +141,8 @@ function gItems(): string {
  *  2a で新設（設計書 §9.7）。items は品の中身、こちらは「落ちるかどうか」まで含めた量の式を固定する。 */
 function gLoot(): string {
   const r = new Rec();
-  const gear = (it: { baseName: string; affix?: string; enchant?: number; unidentified?: boolean } | null) =>
-    it ? [it.baseName, it.affix ?? "-", it.enchant ?? 0, it.unidentified ? 1 : 0].join("/") : "-";
+  const gear = (it: { baseName: string; affix?: string; enchant?: number; unidentified?: boolean; unique?: string } | null) =>
+    it ? [it.baseName, it.affix ?? "-", it.enchant ?? 0, it.unidentified ? 1 : 0, ...(it.unique ? [it.unique] : [])].join("/") : "-";
   for (const seed of [20260612, 5]) {
     const rng = makeRng(seed >>> 0);
     for (const depth of [1, 7, 12, 24, 33, 47]) {
@@ -199,7 +201,7 @@ const SCENARIOS: Record<string, () => string> = {
 // checked-in 期待値（--print で再生成して貼り替え）。Swift 移植はこの値を再現すべき正解データ。
 const EXPECTED: Record<string, string> = {
   rng: "05bda7cc", progression: "cfe0c82f", genFloor: "e44517c3", segments: "5a25e979",
-  monsterAI: "bb245059", items: "fcb1d5dc", loot: "42463c58", worldLifecycle: "741659d6",
+  monsterAI: "bb245059", items: "b66a974b", loot: "27a55676", worldLifecycle: "741659d6",
   spells: "19f291e8", variation: "54d9a151",
 };
 // 注：worldLifecycle は 4-14 初期シード化石 2→12 体で更新（純エンジンの決定論変化＝意図的）。
