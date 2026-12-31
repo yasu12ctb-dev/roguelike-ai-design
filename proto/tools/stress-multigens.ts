@@ -6,11 +6,14 @@
 //      migrateWorld の自己修復（selfHealDuplicateIds）が dedup＋参照追従＋継承再導出すること。
 // 実行: node --experimental-strip-types tools/stress-multigens.ts
 import {
-  newWorld, createCharacter, fossilizeCurrent, migrateWorld,
+  newWorld, createCharacter, fossilizeCurrent, migrateWorld, retireCurrent,
 } from "../src/world.ts";
 import { generateOffers } from "../src/quests.ts";
+import { equipItem, heirloomOpen, identifyOwned, lordGift, markLordSlain, stowGear, takeHeirAll, takeHeirloom } from "../src/armory.ts";
+import { AFFIXES, affixKeysFor, baseList, forgeItem } from "../src/items.ts";
+import { encodeWorld } from "../src/save-format.ts";
 import { makeRng } from "../src/rng.ts";
-import type { World, Character, Fossil, Lineage, Quest } from "../src/types.ts";
+import type { World, Character, Fossil, Item, Lineage, Quest } from "../src/types.ts";
 
 let FAIL = 0, CHECKS = 0;
 const problems: string[] = [];
@@ -202,6 +205,136 @@ for (let seed = 1; seed <= 30; seed++) {
   ok(JSON.stringify(again) === JSON.stringify(baseline), `seed${seed}: (f) 健全 world の再移行が冪等でない（dedup が誤動作）`);
   ok(again.fossils.map((f) => f.id).join(",") === idsBefore, `seed${seed}: (f) 健全 world で化石 id が変化`);
   ok(!dupIds(baseline), `seed${seed}: (f) 健全 world に重複 id`);
+}
+
+// ── 品の数え方（段階2d・G15）：生きている人物の装備と荷物・保管庫・亡骸の遺品。
+const allItems = (w: World): Item[] => [
+  ...Object.values(w.current?.equipment ?? {}), ...(w.current?.gearBag ?? []), ...(w.stashGear ?? []), ...w.fossils.flatMap((f) => f.heirlooms ?? []),
+].filter((it): it is Item => !!it);
+/** 品の中身（銘・強化・来歴・刻銘の印を含む全項目）。並びは見ない。 */
+const stamps = (items: Item[]): string => items.map((it) => JSON.stringify(it)).sort().join("\n");
+/** 退隠した先代を襲名する（web の characterCreation と同じ順）。 */
+function succeed(w: World, name: string, anc: Fossil): void {
+  createCharacter(w, name, "wanderer", { relation: "heir", ancestorFossilId: anc.id });
+  for (const it of takeHeirAll(w, anc.id)) if (!equipItem(w, it).ok) stowGear(w, it);
+}
+/** 亡骸から取り戻す（web の reclaimHeirloom の確定の区間と同じ順）。drop＝満杯の入れ替えで置く品。置いた数を返す。 */
+function reclaim(w: World, f: Fossil, how: "wear" | "stow" | "leave", drop: Item | null): number {
+  const got = takeHeirloom(w, f.id, how !== "leave"), ch = w.current!;
+  if (!got) return 0;
+  let dropped = 0;
+  for (const it of got) {
+    const back = how === "wear" ? equipItem(w, it).prev : it;
+    if (!back) continue;
+    if (drop && ch.gearBag!.includes(drop)) { ch.gearBag = ch.gearBag!.filter((x) => x !== drop); dropped++; }
+    stowGear(w, back);
+  }
+  return dropped;
+}
+
+// ───────── ④ 主の名品（段階2c・G14・G21）：主を越える・受け取る・見送る・置く・預ける・装備する・死ぬ・退隠する・保存を往復する、の総当たり ─────────
+// どの順でも、世界の中の同じ名品は1つ以下で、名品があれば印がある。印は消えない。印があれば、もう出ない。
+let taken = 0, lost = 0;
+for (let seed = 1; seed <= 200; seed++) {
+  let w = newWorld(seed);
+  const rng = makeRng(seed * 101 + 7);
+  let marked = false;
+  createCharacter(w, "初代", "wanderer", { relation: "none" });
+  for (let step = 0; step < 60; step++) {
+    const ch = w.current!, bag = (ch.gearBag ??= []), mine = bag.find((it) => it.unique === "mw_pick");
+    switch (rng.int(10)) {
+      case 0: case 1: { // 主を越える → 半分は見送る
+        const g = lordGift(w, 1);
+        ok(!g === marked, `seed${seed}: ④ 印の有無と、提示の有無が合わない`);
+        if (g && rng.int(2)) { stowGear(w, g); taken++; marked = true; }
+        break;
+      }
+      case 2: if (mine && rng.int(3) === 0) { ch.gearBag = bag.filter((it) => it !== mine); lost++; } break;                                   // 置く・売る
+      case 3: if (mine) { ch.gearBag = bag.filter((it) => it !== mine); (w.stashGear ??= []).push(mine); } break;                              // 預ける
+      case 4: { const s = (w.stashGear ?? []).find((it) => it.unique === "mw_pick"); if (s) { stowGear(w, s); w.stashGear = w.stashGear!.filter((it) => it !== s); } break; } // 引き出す
+      case 5: if (mine) { identifyOwned(w, mine); const r = equipItem(w, mine); if (r.ok) { ch.gearBag = bag.filter((it) => it !== mine); if (r.prev) stowGear(w, r.prev); } } break; // 鑑定して装備
+      case 6: fossilizeCurrent(w, "anonymous", { choice: "accept" }); createCharacter(w, `次代${step}`, "wanderer", { relation: "none" }); break;
+      case 7: if (rng.int(3) === 0) { const anc = retireCurrent(w); if (rng.int(2)) succeed(w, `継ぐ者${step}`, anc); else createCharacter(w, `継ぐ者${step}`, "wanderer", { relation: "none" }); } break;
+      case 8: { const f = rng.pick(w.fossils); reclaim(w, f, rng.pick(["wear", "stow", "leave"] as const), null); break; }                               // 亡骸から取り戻す（2d）
+      default: w = migrateWorld(clone(w));                                                                                                        // 保存して読み直す
+    }
+    const n = allItems(w).filter((it) => it.unique === "mw_pick").length; // 亡骸の遺品も数える（名前からの作り直しで増えない。2d）
+    ok(n <= 1, `seed${seed}: ④ 同じ名品が${n}つある`);
+    ok(n === 0 || (w.lordGifts ?? []).includes("mw_pick"), `seed${seed}: ④ 名品があるのに、受け取りの印が無い`);
+    ok((w.lordGifts ?? []).filter((id) => id === "mw_pick").length === (marked ? 1 : 0), `seed${seed}: ④ 受け取りの印が消えた・増えた（G21）`);
+  }
+}
+ok(taken > 150 && taken <= 200 && lost > 10, `④ 総当たりが、受け取りと喪失の両方を踏んでいない（受け取り ${taken}・置いた ${lost}）`);
+
+// ───────── ⑤ 亡骸の遺品（段階2d・G15・G19・G21）：取り戻す・見送る・襲名する、の前後で、品の数と中身が変わらない ─────────
+// 数える3つ＝総数（世界の中の品）・置いた数（満杯の入れ替え）・作った数（世界に無かった品）。
+const BASES = baseList().filter((b) => !b.exclusive && !b.granted && b.slot !== "bag");
+const seenHeir = { wear: 0, stow: 0, leave: 0, shut: 0, heir: 0, again: 0, dropped: 0 };
+for (let seed = 1; seed <= 150; seed++) {
+  let w = newWorld(seed);
+  const rng = makeRng(seed * 131 + 11);
+  createCharacter(w, "初代", "wanderer", { relation: "none" });
+  const heirs: string[] = []; // 退隠した先代（同じ先代を何度も襲名する）
+  for (let step = 0; step < 60; step++) {
+    const ch = w.current!, bag = (ch.gearBag ??= []), book = JSON.stringify(w.armory), gifts = (w.lordGifts ?? []).length;
+    const before = allItems(w), ids = new Set(before.map((it) => it.id)), was = stamps(before);
+    let dropped = 0, moves = false;
+    switch (rng.int(8)) {
+      case 0: case 1: { // 拾って装備する（銘・強化つき）
+        const b = rng.pick(BASES), keys = affixKeysFor(b.name), it = forgeItem(b.name, keys.length && rng.int(2) ? rng.pick(keys) : null, rng.int(4))!;
+        const r = equipItem(w, it); if (r.prev) stowGear(w, r.prev); break;
+      }
+      case 2: w.diveCount = (w.diveCount ?? 0) + 1; markLordSlain(w, 1, "ガレス"); break;
+      case 3: fossilizeCurrent(w, "anonymous", { choice: "guard_relic" }); createCharacter(w, `次代${step}`, "wanderer", { relation: "none" }); break;
+      case 4: { // 退隠 → 襲名（ときどき、前にも襲名された先代をもう一度）
+        const old = heirs.length && rng.int(2) ? w.fossils.find((f) => f.id === rng.pick(heirs))! : null;
+        const mine = retireCurrent(w), anc = old ?? mine, kept = stamps(anc.heirlooms ?? []); heirs.push(mine.id);
+        const world0 = stamps(allItems(w)), n = anc.heirlooms?.length ?? 0;
+        succeed(w, `継ぐ者${step}`, anc);
+        ok(stamps(allItems(w)) === world0, `seed${seed}: ⑤ 襲名の前後で、品の総数か中身が変わった`);
+        ok(stamps(Object.values(w.current!.equipment).filter((x): x is Item => !!x)) === kept && anc.heirlooms!.length === 0, `seed${seed}: ⑤ 襲名した人物の装備が、先代の遺品と違う`);
+        if (n) seenHeir.heir++; else if (old) seenHeir.again++;
+        break;
+      }
+      case 5: case 6: { // 亡骸から取り戻す・見送る
+        const mine = w.fossils.filter((x) => x.kind === "character" && !x.retired), f = rng.pick(mine.length && rng.int(6) ? mine.slice(-3) : w.fossils.filter((x) => !x.retired)), how = rng.pick(["wear", "stow", "leave"] as const), open = heirloomOpen(w, f.id), left = f.heirlooms?.length ?? 0, rows = f.interventions.length, bagWas = bag.length;
+        dropped = reclaim(w, f, how, bag.length && rng.int(4) ? rng.pick(bag) : null); moves = true;
+        if (!open) { seenHeir.shut++; ok(stamps(allItems(w)) === was && f.interventions.length === rows && bag.length === bagWas, `seed${seed}: ⑤ 受け取れない亡骸なのに、何かが変わった`); }
+        else {
+          seenHeir[how]++; seenHeir.dropped += dropped;
+          ok(!heirloomOpen(w, f.id) && (f.heirlooms?.length ?? 0) === (how === "leave" ? left : 0), `seed${seed}: ⑤ 受け取った・見送ったあとの、亡骸の遺品が違う（${how}）`);
+        }
+        break;
+      }
+      default: { const kept = w; w = migrateWorld(clone(w)); ok(stamps(allItems(w)) === stamps(allItems(kept)), `seed${seed}: ⑤ 保存の往復で、品が変わった（G21）`); }
+    }
+    const after = allItems(w);
+    ok(new Set(after.map((it) => it.id)).size === after.length, `seed${seed}: ⑤ 同じ品が2つある`);
+    if (moves) {
+      const made = after.filter((it) => !ids.has(it.id)).length;
+      ok(made === 0 && after.length + dropped === before.length, `seed${seed}: ⑤ 総数 ${before.length} → ${after.length}・置いた ${dropped}・作った ${made}`);
+      const now = new Set(after.map((it) => JSON.stringify(it))); // 残った品は、1項目も変わっていない（銘・強化・来歴・刻銘の印）
+      ok(before.filter((it) => !now.has(JSON.stringify(it))).length === dropped, `seed${seed}: ⑤ 取り戻しで、品の中身が変わった（G19）`);
+    }
+    const a = w.armory!, b = JSON.parse(book!) as typeof a;
+    ok((["bases", "affixes", "uniques"] as const).every((k) => b[k].every((x) => a[k].includes(x))) && (w.lordGifts ?? []).length >= gifts, `seed${seed}: ⑤ 図鑑か受け取りの印が減った（G20・G21）`);
+  }
+}
+ok(Object.entries(seenHeir).every(([k, n]) => n >= (k === "dropped" ? 10 : 50)), `⑤ 総当たりが、どれかの筋を踏んでいない: ${JSON.stringify(seenHeir)}`);
+
+// ───────── ⑥ 世界の大きさ（設計書 §2.2）：100世代。遺品が増やす量を、遺品を除いた同じ世界と比べる ─────────
+if (process.argv.includes("--size")) for (const slain of [false, true]) {
+  const w = newWorld(7), all = AFFIXES.length;
+  for (let gen = 1; gen <= 100; gen++) {
+    const ch = createCharacter(w, `測る者${gen}`, "wanderer", { relation: "none" });
+    ch.level = 8 + (gen % 30); ch.depth = 5 + (gen % 40); ch.spells = SPELL_POOL.slice(0, 5);
+    const b = BASES.filter((x) => x.slot === "weapon")[gen % 8]; equipItem(w, forgeItem(b.name, slain ? null : affixKeysFor(b.name)[gen % 5], 3)!);
+    if (slain) for (let d = 0; d < 8; d++) { w.diveCount = gen * 10 + d; markLordSlain(w, 1, "沈黙のヴァイス"); }
+    fossilizeCurrent(w, "combat", { choice: "accept" });
+  }
+  const bare = clone(w); for (const f of bare.fossils) delete f.heirlooms;
+  const held = w.fossils.filter((f) => f.heirlooms?.length).length;
+  console.log(`  大きさ（${slain ? "来歴8行の武器" : "銘つき・来歴なし"}）：${encodeWorld(w).length} 文字・遺品を除くと ${encodeWorld(bare).length} 文字（遺品のある亡骸 ${held}・1つあたり ${Math.round((encodeWorld(w).length - encodeWorld(bare).length) / held)} 文字・図鑑 ${JSON.stringify(w.armory).length} 文字・銘は全部で ${all}）`);
 }
 
 console.log(`== stress-multigens : ${CHECKS} checks ==`);

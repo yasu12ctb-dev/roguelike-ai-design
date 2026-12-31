@@ -1,7 +1,7 @@
 // 世界の生成・化石化・干渉・年代記・永続化（prototype-spec.md §2 / §5）
 
 import type {
-  Actor, ArcEffect, ArcState, Character, ChronicleEntry, Companion, DeathManner, EchoAsh, FinalAct, FinalActChoice, Fossil, Lineage, LivingActor, SealKey, Stats, TonePole, TrackedEntity, World,
+  Actor, ArcEffect, ArcState, Character, ChronicleEntry, Companion, DeathManner, EchoAsh, FinalAct, FinalActChoice, Fossil, Item, Lineage, LivingActor, SealKey, Stats, TonePole, TrackedEntity, World,
 } from "./types.ts";
 import { SEAL_KEYS, SEAL_LABEL } from "./types.ts";
 import { resolveTonePole } from "./variation.ts";
@@ -178,6 +178,11 @@ export function migrateWorld(w: World): World {
   if (typeof w.eraClock !== "number") w.eraClock = 0;   // 世界クロックのアキュムレータ：欠落は0
   if (typeof w.aurelChapter !== "number") w.aurelChapter = 0; // メインの縦糸「アウレルの遺した問い」（4-15）：欠落は序章前＝旧セーブは書記訪問から始まる
   if (!Array.isArray(w.echoes)) w.echoes = []; // 残響召喚の遺灰（4-10I）：欠落は空で補完
+  if (!Array.isArray(w.lordGifts)) w.lordGifts = []; // 主の名品の受け取りの印（段階2c）：欠落は空で補完
+  { // 武具図鑑（段階2d）：欠落は空で補完。亡骸の遺品（heirlooms）は補わない（無ければ「遺品なし」）
+    const a = (w.armory ?? {}) as Partial<NonNullable<World["armory"]>>, list = (x: unknown): string[] => (Array.isArray(x) ? x : []);
+    w.armory = { bases: list(a.bases), affixes: list(a.affixes), uniques: list(a.uniques) };
+  }
   if (!Array.isArray(w.keepsakes)) w.keepsakes = []; // 拾得品の蒐集（読み物コレクション）：欠落は空で補完
   else for (const k of w.keepsakes as any[]) { // 旧形式 {title,story,gen,depth} → {id,gen,depth,title}（本文複製を廃し id 参照へ・v0.54.0）
     if (k && typeof k.id !== "string") {
@@ -260,6 +265,8 @@ export function newWorld(seed: number): World {
     homeUnlocked: false, // 自宅は初期未所持＝銀昇格で「倒れた冒険者の家を継ぐ」（4-10C）。明示 false＝再読込でも未解禁を保つ。
     seals: [],
     ascended: 0,
+    lordGifts: [],
+    armory: { bases: [], affixes: [], uniques: [] },
     keepsakes: [],
     eraBeats: 0,        // 世界時間の加算分（4-14G 層1）：新規は0＝worldTime==generation から開始
     eraClock: 0,        // 世界クロックのアキュムレータ
@@ -340,7 +347,7 @@ function applyLineage(world: World, ch: Character, lineage: Lineage): void {
     addLineageStats(ch.stats, clamp(Math.floor(mLv / 8) + 1, 1, BLOOD_STAT_CAP + 1), anc.stats);
     const p = clamp(Math.floor(mLv / 8), 0, 5);
     if (p > 0) { addLineageStats(ch.stats, p, anc.stats); ch.level = 1 + p; }
-    // 装備の直接相続（散逸せず heir が継ぐ）は web の characterCreation で実装（itemByName 再構成）。
+    // 装備の直接相続（散逸せず heir が継ぐ）は web の characterCreation が takeHeirAll（armory.ts）で移す。
   } else { // pupil
     for (const key of ancSpells.slice(0, PUPIL_SPELLS)) learn(key);  // 術4つ自動（多芸・選べない）
     // スタートダッシュ：開始レベル＝1+P＋Pぶんのステを即付与（先代の得意ステ寄せ）。前借り型＝Lv上限では無系譜と同地力。
@@ -364,6 +371,10 @@ export function createCharacter(world: World, name: string, archetype: string, l
   chronicle(world, "birth", `${ch.name}（第${world.generation}世代）、迷宮へ降りた。`, [ch.id]);
   return ch;
 }
+
+/** 亡骸に残す品＝値の写し（死んだ人物の装備は以後使われない）。 */
+const asHeirlooms = (items: (Item | null | undefined)[]): Item[] =>
+  items.filter((it): it is Item => !!it).map((it) => ({ ...it, ...(it.history ? { history: it.history.map((h) => ({ ...h })) } : {}) }));
 
 /** 死→化石化→世代交代（§5 ステップ5-7） */
 export function fossilizeCurrent(world: World, manner: DeathManner, finalAct: FinalAct): Fossil {
@@ -391,6 +402,7 @@ export function fossilizeCurrent(world: World, manner: DeathManner, finalAct: Fi
     spells: [...ch.spells], // 系譜継承（4-11F②）：覚えていた術を化石に遺す＝次代の血/弟子に滲む
     level: ch.level,        // 系譜の継承量の基準（血縁のベース加算／弟子の開始レベル）
     stats: { ...ch.stats }, // 配分を先代の得意ステに寄せるため死亡時のステ分布を遺す
+    heirlooms: asHeirlooms([ch.equipment?.weapon]), // 握っていた武器そのもの（G15・G19）。gearTags は本文に出す名前だけ
   };
   world.fossils.push(fossil);
   chronicle(world, "death",
@@ -415,7 +427,7 @@ export function fossilizeCurrent(world: World, manner: DeathManner, finalAct: Fi
 /** 退隠＝襲名（4-14G・層2）：死でなく、街で自ら家督を次代に譲る。世代を1つ進めるが、
  *  亡骸は残さず（`retired`＝迷宮遭遇から除外）、先代は「引退した英雄」（retire 弧の守護者NPC）として街に残る。
  *  系譜記録（level/stats/spells/装備＋功績）を遺し、heir が襲名すると功績比例の手厚い継承を受ける。
- *  装備名は origin.gearTags に積む（web が itemByName で復元し heir に直接相続）。 */
+ *  装備の品そのものは heirlooms に残し、襲名した人物へ takeHeirAll（armory.ts）で移す。origin.gearTags は本文に出す名前だけ。 */
 export function retireCurrent(world: World): Fossil {
   const ch = world.current;
   if (!ch || !ch.alive) throw new Error("no living character");
@@ -428,7 +440,7 @@ export function retireCurrent(world: World): Fossil {
     kind: "character",
     origin: {
       name: ch.name, archetype: ch.archetype,
-      gearTags: gearNames.length ? gearNames : [defaultGearFor(ch.archetype)], // 退隠＝装備をそのまま heir へ渡す相続目録
+      gearTags: gearNames.length ? gearNames : [defaultGearFor(ch.archetype)], // 本文に出す名前（品そのものは下の heirlooms）
       catchphrase: undefined,
     },
     death: { manner: "noble", finalAct: { choice: "guard_relic" }, depth, generationCreated: world.generation },
@@ -443,6 +455,7 @@ export function retireCurrent(world: World): Fossil {
     level: ch.level,
     stats: { ...ch.stats },
     retired: true,
+    heirlooms: asHeirlooms([eq?.weapon, eq?.armor, eq?.relic]),
     achievementAtEnd: worldAchievement(world), // 襲名ボーナスを功績比例にする基準（雪だるま防止）
   };
   world.fossils.push(fossil);

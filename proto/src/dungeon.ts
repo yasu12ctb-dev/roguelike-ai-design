@@ -79,6 +79,10 @@ export function isGateDepth(depth: number): boolean {
 export function areaBossAt(depth: number, opts?: { abyss?: boolean }): boolean {
   return isBossDepth(depth) && !opts?.abyss;
 }
+/** 越えた主が、第いくつの区切りの主か（1＝深度1〜10の主）。区切りの主が立たない階・奉献の潜行は 0。 */
+export function lordSection(depth: number, opts?: { abyss?: boolean }): number {
+  return areaBossAt(depth, opts) ? depth / SEGMENT_LEN : 0;
+}
 /** 省略できない個体（主・関所・深淵の主）の数。通常敵の目標数から先に枠を空ける。 */
 export function requiredSlots(depth: number, opts?: { abyss?: boolean }): number {
   return (areaBossAt(depth, opts) ? 1 : 0) + (isGateDepth(depth) ? 1 : 0) + (opts?.abyss ? 1 : 0);
@@ -352,7 +356,7 @@ export interface Floor {
   aurelSite?: { x: number; y: number; kind: "mark" | "laila" } | null; // メインの縦糸（4-15）：始祖の遺構「痕」／ライラ・境（web が章に応じて配置＝engine は触らない・golden 安全）
   echo?: { // 最期の残響（RFC・P1）：配置済み自血統化石の1体に生える残響（web が enterFloor 初訪で computeEcho から写す＝engine 非使用・golden 安全＝aurelSite と同じパターン）
     fossilId: string; x: number; y: number; kind: "calm" | "will" | "guard" | "curse";
-    loot?: { x: number; y: number; gear: string; taken?: boolean };  // 守り手：遺品マス（先代の gearTags を itemByName で復元）
+    loot?: { x: number; y: number; gear?: string; taken?: boolean };  // 守り手：遺品マスの位置。在るかどうかは世界から導く（armory.ts の guardView）＝gear・taken は古い記録に残っていても読まない・書かない
     ward?: { x: number; y: number; awake?: boolean };                // 守り手：眠りの番人（未覚醒は floor.monsters に入れない＝room-aggro しない・web が描画/覚醒管理）
     shadeId?: string; purified?: boolean;                            // 呪詛：怨念の影（floor.monsters に注入済みの敵 id）／鎮魂で浄化済みか
   } | null;
@@ -365,6 +369,9 @@ export interface Floor {
 export const mapIdx = (f: Floor, x: number, y: number) => y * f.w + x;
 export const inBounds = (f: Floor, x: number, y: number) => x >= 0 && y >= 0 && x < f.w && y < f.h;
 export const tileAt = (f: Floor, x: number, y: number): Tile => (inBounds(f, x, y) ? f.tiles[mapIdx(f, x, y)] : 0);
+/** 上下左右のどれかが壁か（盤の外も壁とみなす。斜めは見ない）。名品「崩し鶴嘴」の条件。 */
+export const besideWall = (f: Floor, x: number, y: number): boolean =>
+  tileAt(f, x + 1, y) !== 1 || tileAt(f, x - 1, y) !== 1 || tileAt(f, x, y + 1) !== 1 || tileAt(f, x, y - 1) !== 1;
 
 // ---------- フロア生成（部屋＋L字通路。順次接続なので必ず連結） ----------
 interface Room { x: number; y: number; w: number; h: number; }
@@ -963,7 +970,8 @@ export function genRaidField(seed: number, scale: "small" | "medium" | "large", 
 
 // ---------- モンスターのターン（テレグラフ＝予告 → 実行の2段：4-11A） ----------
 interface MonsterHit { monster: Monster; dmg: number; target: "player" | "companion"; effect?: "poison" | "heavy" | "curse" | "charge"; tx?: number; ty?: number; } // tx/ty=被弾マス（街防衛戦で複数味方の誰が撃たれたかを web 側が特定するため。dive/golden では未使用）
-interface Resolution { hits: MonsterHit[]; dodges: Monster[]; }
+/** dodgedMelee＝見切った攻撃の中に、遠隔でないもの（通常の近接・突進・溜めの大技。射手が隣で噛む一撃も近接）があったか。 */
+interface Resolution { hits: MonsterHit[]; dodges: Monster[]; dodgedMelee: boolean; }
 /** 相棒の一手の結果（プレイヤー手番末に解決）。 */
 interface CompanionResolution { hit: Monster | null; dmg: number; }
 
@@ -1290,6 +1298,7 @@ export function resolveMonsters(f: Floor, player: Pos, companion?: CompanionEnti
   const friends: CompanionEntity[] = [...(comp ? [comp] : []), ...(allies ?? []).filter((a) => a.hp > 0)];
   const hits: MonsterHit[] = [];
   const dodges: Monster[] = [];
+  let dodgedMelee = false;
   for (const m of f.monsters) {
     if (m.hp <= 0 || !m.intent) continue;
     if (m.intent.type === "attack") {
@@ -1328,14 +1337,14 @@ export function resolveMonsters(f: Floor, player: Pos, companion?: CompanionEnti
         else if (m.kind.ability === "venom" && onPlayer) hit.effect = "poison"; // 毒はプレイヤーのみ（相棒に毒tickの器が無い）
         else if (m.kind.ability === "curse" && onPlayer) hit.effect = "curse"; // 深蝕の上塗り（プレイヤーのみ・深淵帯 minDepth>50＝golden 不変）
         hits.push(hit);
-      } else dodges.push(m); // 予告マスから退いた＝見切り
+      } else { dodges.push(m); if (m.intent.ranged !== true) dodgedMelee = true; } // 予告マスから退いた＝見切り（遠隔の狙撃は、近接の空振りに数えない）
     } else if (m.intent.type === "move") {
       const { x, y } = m.intent;
       if (tileAt(f, x, y) === 1 && !(x === player.x && y === player.y) && !occupiedBy(f, x, y, m, friends)) { m.x = x; m.y = y; }
     }
     m.intent = null;
   }
-  return { hits, dodges };
+  return { hits, dodges, dodgedMelee };
 }
 
 /** 相棒の次手を予告（@に追従し、隣接した覚醒敵を討つ）。

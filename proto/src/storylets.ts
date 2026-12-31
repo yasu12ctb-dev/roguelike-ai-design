@@ -10,7 +10,7 @@ import { fillStoryletText, fillDungeonText, fillActorText } from "./render.ts";
 import { rememberActor } from "./actors.ts";
 import { depthBand } from "./variation.ts";
 import { grantConsumable, consumableByKey } from "./items.ts";
-import { packCapacity } from "./progression.ts";
+import { consumableSlots } from "./progression.ts";
 
 /** 報酬（金貨/消耗品）を適用しログ行を返す。全 context 共通（4-12(I)：イベント＝報酬セット）。
  *  overflow を渡すと、荷物が一杯で入らなかった消耗品キーをそこへ積むだけにして「持ちきれず破棄」のログは出さない
@@ -23,7 +23,7 @@ function applyReward(ch: Character, e: Effect, logs: string[], overflow?: string
   if (e.item !== undefined) {
     const name = consumableByKey(e.item)?.name ?? e.item;
     // 統一バッグ：消耗品の新規枠は「荷物の空き＝packCapacity − 武具袋の点数」まで。
-    const slotCap = packCapacity(ch) - (ch.gearBag?.length ?? 0);
+    const slotCap = consumableSlots(ch);
     if (grantConsumable(ch, e.item, slotCap)) logs.push(`${name} を手に入れた。`);
     else if (overflow) overflow.push(e.item); // web が交換 UI を出す（ここでは破棄しない）
     else logs.push(`${name} を受け取ったが、持ちきれず手放した。`); // CLI フォールバック

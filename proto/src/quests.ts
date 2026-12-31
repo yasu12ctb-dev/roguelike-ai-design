@@ -1,7 +1,8 @@
 // 依頼（回収業 4-10G／4-12F quest）の純粋ロジック。ブラウザセーフ（DOM/fs 不使用）。
 // 受注＝world.quests に積む／達成判定＝ダンジョン側フックから呼ぶ／報酬＝街で claim。
 
-import type { World, Character, Quest } from "./types.ts";
+import type { World, Character, Item, Quest } from "./types.ts";
+import { visibleValue } from "./items.ts";
 import type { Rng } from "./rng.ts";
 import { ABYSS_DEPTH } from "./progression.ts";
 
@@ -172,11 +173,11 @@ export function generateOffers(world: World, ch: Character, rng: Rng, limit: num
           rewardGold: f.laidDepth * 8 + 20, status: "active", issuedGeneration: world.generation, // reclaim(×6+12)より厚い＝グレー割増
         });
       }
-      // ② 密売（contraband）：未鑑定の異物を N 点、鑑定せずに故買屋へ＝納品（fetch）の闇の鏡。
+      // ② 密売（contraband）：未鑑定の品（正体の知れぬ品）を N 点、鑑定せずに故買屋へ＝納品（fetch）の闇の鏡。
       if (!held.some((q) => q.kind === "contraband") && !offers.some((q) => q.kind === "contraband")) {
         const need = 1 + rng.int(2); // 1..2
         const t = fillQuest(pickTmpl(tmpl, "contraband", rng),
-          { title: `曰くつきの品を${need}点`, desc: `深みで拾った異物を${need}点、鑑定せずに持ってこい。見なかったことにするのが作法だ。` },
+          { title: `曰くつきの品を${need}点`, desc: `深みで拾った正体の知れぬ品を${need}点、鑑定せずに持ってこい。見なかったことにするのが作法だ。` },
           { count: need, depth: Math.max(3, ch.level) });
         grey.push({
           id: qid(), kind: "contraband", source: src, targetKind: "unidentified", need,
@@ -343,6 +344,26 @@ export function onRescueDelver(world: World): string[] {
     logs.push(`依頼達成：「${q.title}」── ${q.source === "tavern" ? "酒場" : "ギルド"}で報酬を受け取れる。`);
   }
   return logs;
+}
+
+// ---------- 納品（fetch）・密売（contraband）の品。数える・選ぶのは、この3つだけ（設計書 §3.1・§3.2） ----------
+/** 枠か未鑑定かどうかだけを見た、条件の合い方。 */
+const questShape = (q: Quest, it: Item): boolean =>
+  q.kind === "contraband" ? !!it.unidentified : q.kind === "fetch" && it.slot === q.targetKind;
+/** 依頼に納められる品か。名品（unique を持つ品。秘宝を含む）は、どの依頼にも納められない（§10 の案 O）。 */
+export function questItemMatch(q: Quest, it: Item): boolean {
+  return !it.unique && questShape(q, it);
+}
+/** 荷物の中の、納められる品の数（have）と、条件には合うが名品なので数えない品の数（barred）。 */
+export function questHave(q: Quest, bag: readonly Item[] | undefined): { have: number; barred: number } {
+  const items = bag ?? [];
+  return { have: items.filter((it) => questItemMatch(q, it)).length, barred: items.filter((it) => it.unique && questShape(q, it)).length };
+}
+/** 納める品を、見えている値打ちの安い順に必要な数だけ選ぶ。足りなければ null。荷物は変えない。 */
+export function questPick(q: Quest, bag: readonly Item[] | undefined): Item[] | null {
+  const need = q.need ?? 1;
+  const fit = (bag ?? []).filter((it) => questItemMatch(q, it)).sort((a, b) => visibleValue(a) - visibleValue(b));
+  return fit.length >= need ? fit.slice(0, need) : null;
 }
 
 /** 報酬受領（ギルド）。受領金貨を返す。claimed は一覧から除去。 */

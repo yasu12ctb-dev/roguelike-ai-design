@@ -4,7 +4,7 @@
 //   空振りの救済（docs/stage-1d-dry-floors-design.md）：武具が出ない階が続いたら、次に開けた宝箱から必ず1個出す。
 //   続いた階数は呼び出し側が持つ入れ物（GearTrail）にあり、品を返す関数が自分で 0 に戻す。写しを渡すと本体が戻らない＝本物の経路は本体をそのまま渡す。
 import { baseChests, floorDims, type Floor, type Monster } from "./dungeon.ts";
-import { artifactBaseNames, forgeItem, rollItem } from "./items.ts";
+import { artifactBaseNames, forgeItem, forgeUnidentifiedUnique, rollItem } from "./items.ts";
 import type { Rng } from "./rng.ts";
 import type { Item } from "./types.ts";
 
@@ -34,13 +34,12 @@ export function expectedChests(depth: number): number {
   return baseChests(w, h, depth) + 0.5;
 }
 
-/** 秘宝を1点（鑑定済み）。武器と防具は深いほど +N が伸びる（深度20で+1・34で+2・48で+3）。 */
-export function rollArtifact(depth: number, rng: Rng): Item | null {
+/** 秘宝を1点。名品の枠に載る品なので、未鑑定で出る（§9.4）。known＝人が渡す品（大命の褒賞）は鑑定済み。武器と防具は深いほど +N が伸びる（深度20で+1・34で+2・48で+3）。 */
+export function rollArtifact(depth: number, rng: Rng, opts: { known?: boolean } = {}): Item | null {
   const names = artifactBaseNames();
   if (!names.length) return null;
-  const it = forgeItem(names[Math.floor(rng.next() * names.length)], null, 1 + Math.min(2, Math.floor((depth - ARTIFACT_MIN_DEPTH) / 14)));
-  if (it) it.unidentified = false;
-  return it;
+  const it = forgeItem(names[Math.floor(rng.next() * names.length)], null, 1 + Math.min(2, Math.floor((depth - ARTIFACT_MIN_DEPTH) / 14))); // 遺物の強化は 0 になる（G2）
+  return it?.unique && !opts.known ? forgeUnidentifiedUnique(it.unique, it.enchant ?? 0) : it;
 }
 
 /** 通常敵の討伐で落ちる武具。階の生成時に置かれた個体（native）だけが落とす＝後から湧いた敵は、印が無いので落とさない。 */

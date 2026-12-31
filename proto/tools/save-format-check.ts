@@ -108,6 +108,24 @@ for (let seed = 1; seed <= 60; seed++) { // ① 書いて読み戻す
   ok(JSON.stringify(o.world) === JSON.stringify(migrateWorld(clone(w))), `I2① seed${seed}: migrateWorld を直接通した結果と違う`);
   ok(!throws(() => { genFloor(o.world, 1 + (seed % 50)); for (const f of o.world.fossils) f.origin.name.trim(); }), `I2① seed${seed}: 読んだ世界が動かない`);
 }
+{ // 段階2c（G21）：主の名品の受け取りの印と、名品の来歴が、書き出し → 読み込みで残る。印の無い記録は空で補う
+  const w = buildWorld(4), born = { kind: "born", gen: 3, dive: 9, section: 1, bearer: "ミラ", host: "ガレス" } as const;
+  w.lordGifts = ["mw_pick"];
+  w.stashGear = [{ id: "it_g", slot: "weapon", name: "ただならぬ気配の武器", baseName: "崩し鶴嘴", dmg: 2, unique: "mw_pick", unidentified: true, history: [born] }];
+  const o = openWorld(encodeWorld(w)), bare = clone(w); delete bare.lordGifts;
+  const p = openWorld(encodeWorld(bare));
+  ok(o.state === "ok" && isDeepStrictEqual(o.world.lordGifts, ["mw_pick"]) && isDeepStrictEqual(o.world.stashGear, w.stashGear), "G21 受け取りの印か、名品の中身が、読み戻しで変わった");
+  ok(p.state === "ok" && isDeepStrictEqual(p.world.lordGifts, []), "G21 印の無い記録が、空で補われない");
+}
+{ // 段階2d（G21）：図鑑・亡骸の遺品（刻銘と来歴つき）が、書き出し → 読み込みで残る。図鑑の無い記録は空で補う。遺品の無い亡骸には足さない
+  const w = buildWorld(5), slew = { kind: "slew", gen: 2, dive: 7, section: 1, bearer: "ミラ", host: "ガレス" } as const;
+  w.armory = { bases: ["短刀"], affixes: ["push"], uniques: ["mw_pick"] };
+  w.fossils[0].heirlooms = [{ id: "it_h", slot: "weapon", name: "押しの短刀+2", baseName: "短刀", dmg: 3, affix: "push", enchant: 2, engraved: true, history: [slew] }];
+  const o = openWorld(encodeWorld(w)), bare = clone(w); delete bare.armory; delete bare.fossils[0].heirlooms;
+  const p = openWorld(encodeWorld(bare));
+  ok(o.state === "ok" && isDeepStrictEqual(o.world.armory, w.armory) && isDeepStrictEqual(o.world.fossils.map((f) => f.heirlooms), w.fossils.map((f) => f.heirlooms)), "G21 図鑑か、亡骸の遺品が、読み戻しで変わった");
+  ok(p.state === "ok" && isDeepStrictEqual(p.world.armory, { bases: [], affixes: [], uniques: [] }) && !("heirlooms" in p.world.fossils[0]), "G21 図鑑の無い記録が空で補われない・遺品の無い亡骸に遺品が足された");
+}
 const noSum: [string, string][] = [ // ② 検査値の無いもの
   ["{version:10}", '{"version":10}'], ["version 9", JSON.stringify({ ...goodWorld, version: 9 })],
   ["version なし", JSON.stringify({ ...goodWorld, version: undefined })], ["壊れた JSON", goodJson.slice(0, 300)],

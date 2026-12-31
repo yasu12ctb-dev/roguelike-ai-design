@@ -40,6 +40,8 @@ export interface World {
   manorUnlocked?: boolean;      // 貴族街の館（4-14G 層4・終盤メタ）：奉献 or 高家格で自宅が館へ格上げ（保管庫拡張＋系譜の間荘厳化＋相続枠増）。任意＝旧セーブ非破壊。
   aurelChapter?: number;        // メインの縦糸「アウレルの遺した問い」の章（0..6・World蓄積＝世代越え・4-15）。答えは出さない謎の背骨。任意＝旧セーブ非破壊。
   echoes?: EchoAsh[];           // 残響召喚の遺灰（4-10I）：神話極の化石を鎮魂して得る。潜行で1回展開＝強めの一時味方。世代越え。任意＝旧セーブ非破壊。
+  lordGifts?: string[];         // 主から受け取った名品の id。足すだけ（書くのは armory.ts の stowGear だけ）。世界ごとに1回の印（G14）
+  armory?: Armory;              // 武具図鑑（段階2d）。見つけた基・銘・名品。足すだけ（書くのは armory.ts の recordArmory だけ）。世代を越えて残る（G20・G21）
   keepsakes?: Keepsake[];       // 拾得品の蒐集（読み物コレクション・書記の館で再読）。世代を越えて堆積する好古の棚。任意＝旧セーブ非破壊。
   difficulty?: Difficulty;      // 難易度モード（4-11H）。新規ワールド開始時に固定（途中変更なし）。未設定/旧セーブ＝easy＝現行数値。
 }
@@ -92,7 +94,7 @@ export const SEAL_LABEL: Record<SealKey, string> = {
 /** ステ4種（4-11F②）。体=最大HP / 力=近接ダメージ / 理=深蝕魔法の素養(③) / 心=深蝕耐性 */
 export interface Stats { body: number; power: number; reason: number; heart: number; }
 
-/** 装備（4-11F④・4-11E）。武器=攻撃+ / 防具=被ダメ- / 遺物=パッシブ。異物=未鑑定。 */
+/** 装備（4-11F④・4-11E）。武器=攻撃+ / 防具=被ダメ- / 遺物=パッシブ。未鑑定で出るのは銘つきと名品だけ（段階2）。 */
 export type ItemSlot = "weapon" | "armor" | "relic" | "bag";
 export type RelicKind = "calm" | "reason" | "greed" | "might" | "vigor" | "ward" | "fortune" | "mending"
   // 拡充（物量レビュー PR3・2026-06-28）：8→13 効果。重複基テンプレ頼みを解消し収集/エンドゲームの幅を広げる。
@@ -125,20 +127,27 @@ export type ArmorProc = "barbs" | "block" | "cleanse" | "stagger" | "daunt"
   | "reflectall" | "negate" | "hasten" | "adapt" | "purge";
 export interface Item {
   id: string; slot: ItemSlot; name: string;
-  dmg?: number;             // 武器：近接ダメージ+（銘・+N 込みの最終値）
-  reduce?: number;          // 防具：被ダメージ-（銘・+N 込みの最終値）
+  dmg?: number;             // 武器：近接ダメージ+（強化込みの最終値。銘は数字を足さない）
+  reduce?: number;          // 防具：被ダメージ-（強化込みの最終値。銘は数字を足さない）
   relic?: RelicKind;        // 遺物：パッシブ種
   proc?: WeaponProc | ArmorProc; // 発動効果（武器=命中時／防具=被弾時。基テンプレ由来＝名前でなく base から導出）
   capacity?: number;        // 鞄：持ち物の枠+（持ち物システム Phase2）
   reach?: number;           // 武器：射程（槍=2＝十字4方向・射程2・直線貫通・斜め攻撃不可・踏み込み不可。未設定=1＝8方向隣接の剣）。基テンプレ由来＝銘/+N と独立
   sweep?: boolean;          // 武器：薙刀＝距離2の横3マスバー（v0.150.0＝十字4方向・中央100%/肩80%・隣接は死角＝斬れない・踏み込み不可・会心で押し出し+stagger）。基テンプレ由来＝銘/+N と独立
-  exposurePerTurn?: number; // 装備中の毎ターン深蝕（蝕=正／浄=負／異物の副作用）
-  unidentified?: boolean;   // 未鑑定（装備すると判明）
-  // ルートシステム（銘×基×+N）。旧セーブは未設定＝name と焼かれた値で従来どおり動く（非破壊）。
-  baseName?: string;        // 基(base)の名（例 "長剣"）＝itemByName 分解・打ち直しの基点
-  affix?: string;           // 銘(affix)の key（AFFIXES）。無銘なら未設定
+  exposurePerTurn?: number; // 装備の深蝕の数字（蝕=正／浄=負／異物の副作用）。名前は昔のまま。課すのは下り階段を降りるときで、3枠の合計 ×10 ×心の係数（web/main.ts stairsPrompt）。合計が0以下なら何もしない
+  unidentified?: boolean;   // 未鑑定＝鑑定するまで装備できない（段階2）。未鑑定の間、name は見えている部分だけの名前
+  // 品の形（段階2・docs/stage-2-items-design.md §2.1）。数字と挙動の旗は（基または名品・銘・強化）の3つから forgeItem が決める。
+  baseName: string;         // 基(base)の名（例 "長剣"）。名品は名品の名前
+  affix?: string;           // 銘(affix)の key（AFFIXES）。数字ではなく挙動を表す。無銘なら未設定
   enchant?: number;         // 強化度 +N（武器/防具）。+0 なら未設定
+  unique?: string;          // 名品の id（例 "mw_pick"）。名品でなければ未設定（表は items.ts）
+  engraved?: boolean;       // 銘が刻銘で付いたものなら true（2d）
+  history?: ItemHistory[];  // 来歴（最大8。2d）
 }
+/** 武具図鑑の記録＝見つけた基の名前・銘のキー・名品の id。表に在るものだけが入る。 */
+export interface Armory { bases: string[]; affixes: string[]; uniques: string[] }
+/** 来歴の1行。born＝主から生まれた名品／slew＝この武器で主を討った。 */
+export interface ItemHistory { kind: "born" | "slew"; gen: number; dive: number; section: number; bearer: string; host?: string }
 // bag は任意＝旧セーブ非破壊（migrate 不要・version 据え置き）。
 export interface Equipment { weapon: Item | null; armor: Item | null; relic: Item | null; bag?: Item | null; }
 
@@ -255,6 +264,7 @@ export interface Fossil {
   wasAlly?: boolean;            // 生者→化石ループ（4-14・b）：街/迷宮で縁を結んだ生者NPCが深みで還らず化石化した者。後世の再会で「会った相手だと分かる」一言に使う。任意＝旧セーブ非破壊。
   retired?: boolean;           // 退隠（4-14G・層2）：死でなく自ら退いた先代の系譜記録。亡骸ではない＝迷宮遭遇から除外。襲名(heir)の継承元。任意＝非破壊。
   achievementAtEnd?: number;   // 退隠/死亡時の功績スコア（4-14G）。襲名ボーナス（継ぐ術数・装備相続の可否）を功績比例にするための基準。任意＝非破壊。
+  heirlooms?: Item[];          // 亡骸に残った品そのもの（段階2d）。死＝握っていた武器／退隠＝武器・防具・遺物。未設定（プレイヤーの人物でない亡骸）と空は、どちらも「品は出ない」。外すのは armory.ts の takeHeirloom・takeHeirAll だけ
   reachedAt?: number;          // フロンティア相対（4-14G・層1①）：プレイヤーがこの化石の深度帯に初到達した worldTime。変質クロックの起点＝「まず出会わせて、放置すれば歪む」。任意＝非破壊。
   frontierHeld?: boolean;      // 到達まで変質を凍結する化石（シード/doom終端/縁ループ＝深部に置かれ未到達でありうる）。reachedAt が立つまで weathered のまま。任意＝非破壊。
 }
