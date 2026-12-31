@@ -356,7 +356,7 @@ export interface Floor {
   aurelSite?: { x: number; y: number; kind: "mark" | "laila" } | null; // メインの縦糸（4-15）：始祖の遺構「痕」／ライラ・境（web が章に応じて配置＝engine は触らない・golden 安全）
   echo?: { // 最期の残響（RFC・P1）：配置済み自血統化石の1体に生える残響（web が enterFloor 初訪で computeEcho から写す＝engine 非使用・golden 安全＝aurelSite と同じパターン）
     fossilId: string; x: number; y: number; kind: "calm" | "will" | "guard" | "curse";
-    loot?: { x: number; y: number; gear: string; taken?: boolean };  // 守り手：遺品マス（先代の gearTags を itemByName で復元）
+    loot?: { x: number; y: number; gear?: string; taken?: boolean };  // 守り手：遺品マスの位置。在るかどうかは世界から導く（armory.ts の guardView）＝gear・taken は古い記録に残っていても読まない・書かない
     ward?: { x: number; y: number; awake?: boolean };                // 守り手：眠りの番人（未覚醒は floor.monsters に入れない＝room-aggro しない・web が描画/覚醒管理）
     shadeId?: string; purified?: boolean;                            // 呪詛：怨念の影（floor.monsters に注入済みの敵 id）／鎮魂で浄化済みか
   } | null;

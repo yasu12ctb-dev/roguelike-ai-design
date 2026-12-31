@@ -8,7 +8,8 @@ import { makeRng } from "./rng.ts";
 import { newWorld, createCharacter, fossilizeCurrent, advanceArcs } from "./world.ts";
 import { genFloor, planMonsters, resolveMonsters } from "./dungeon.ts";
 import { xpToNext, xpForKill, maxHp } from "./progression.ts";
-import { rollItem, visibleValue, dropTableNames, affixTableRows, uniqueTableRows } from "./items.ts";
+import { equipItem, heirloomOpen, markLordSlain, takeHeirloom } from "./armory.ts";
+import { forgeItem, rollItem, visibleValue, dropTableNames, affixTableRows, uniqueTableRows } from "./items.ts";
 import { rollBossGear, rollChest, rollKillGear, type GearTrail } from "./loot.ts";
 import { SPELLS, warpDamage } from "./spells.ts";
 import { depthBand, exposureGain } from "./variation.ts";
@@ -169,8 +170,13 @@ function gWorldLifecycle(): string {
   for (let gen = 0; gen < 8; gen++) {
     const ch = createCharacter(w, "C" + gen, "delver", { relation: "none" });
     ch.depth = 6 + gen * 2;
+    // 亡骸の遺品・来歴と刻銘・図鑑（段階2d）：偶数世代は武器を持って主を討ち、斃れる。次の世代が取り戻す
+    const back = w.fossils.filter((f) => heirloomOpen(w, f.id)).flatMap((f) => takeHeirloom(w, f.id, gen % 3 !== 0) ?? []);
+    for (const it of back) r.add("H", it.name, it.engraved ? 1 : 0, (it.history ?? []).length);
+    if (gen % 2 === 0) { equipItem(w, forgeItem("短刀", null, gen)!); w.diveCount = gen; markLordSlain(w, 1, "C"); }
     fossilizeCurrent(w, "anonymous", { choice: "accept" });
     advanceArcs(w);
+    r.add("L", ...(w.fossils.filter((f) => f.kind === "character").at(-1)?.heirlooms ?? []).map((it) => it.name), w.armory?.bases.length ?? 0, w.armory?.affixes.length ?? 0, w.armory?.uniques.length ?? 0);
     r.add("G", w.generation, w.fossils.length, (w.chronicle ?? []).length, (w.tracked ?? []).length);
     for (const t of w.tracked ?? []) r.add(t.arcType, t.beat, t.terminal ? 1 : 0);
   }
@@ -201,7 +207,7 @@ const SCENARIOS: Record<string, () => string> = {
 // checked-in 期待値（--print で再生成して貼り替え）。Swift 移植はこの値を再現すべき正解データ。
 const EXPECTED: Record<string, string> = {
   rng: "05bda7cc", progression: "cfe0c82f", genFloor: "e44517c3", segments: "5a25e979",
-  monsterAI: "bb245059", items: "b66a974b", loot: "27a55676", worldLifecycle: "741659d6",
+  monsterAI: "bb245059", items: "b66a974b", loot: "27a55676", worldLifecycle: "16384fa8",
   spells: "19f291e8", variation: "54d9a151",
 };
 // 注：worldLifecycle は 4-14 初期シード化石 2→12 体で更新（純エンジンの決定論変化＝意図的）。
@@ -225,6 +231,8 @@ const EXPECTED: Record<string, string> = {
 //     loot は新設（04841915）＝討伐・宝箱・主と関所と中ボスの量の抽選（出たか・基と銘と強化）。他8指紋は byte 一致。
 //     items は 2a の初回の実装検収の修正でもう一度動いた（3a9f1c05→b8da7bd6）＝未鑑定の品の評価に 0.7 倍の買い叩きを戻した（奇物堂で買って売ると得をする穴の是正）。
 //     差は未鑑定の品の評価の列だけ＝倍率を 1 にすると 3a9f1c05 に戻る（実測）。loot と他8指紋は byte 一致。
+// 注：worldLifecycle は 四本柱の大幅改修・段階2の 2d（亡骸の遺品・来歴と刻銘・武具図鑑）で作り直した＝§10 の案 M でユーザー承認済み。
+//     指紋の母集合を広げた＝武器を持って主を討つ・亡骸に残る品・取り戻しと見送り・図鑑の数。engine の変更だけ（この筋を広げる前）では、変更前の値 741659d6 のまま（実測）。
 // 注：items と loot は 段階2の 2b（基の整理＝§10 の案 E）で作り直した（items b8da7bd6→fcb1d5dc／loot 04841915→42463c58）＝§10 の案 M でユーザー承認済み。
 //     銘と同じ働きの基3つ（萎えの槍・棘鎧・清めの鎧）を基の表から外し、基「受けの鎧」を「堅守の鎧」へ改名した＝ドロップ表（基名列）が動く。
 //     原因は基の表だけ＝この4行を元へ戻した写しでは、両方とも 2a の値（b8da7bd6・04841915）に戻る（実測）。銘の挙動（gear-effects.ts）と説明文は指紋に入らない。他8指紋は byte 一致。

@@ -21,9 +21,9 @@ import {
   DEPTH_SEAL_AT, ABYSS_DEPTH, RELIC_EXPOSURE_PER_TURN, RELIC_PURSUER_EVERY, RELIC_PURSUER_CAP,
 } from "../progression.ts";
 import { SPELLS, spellByKey, warpDamage } from "../spells.ts";
-import { rollItem, rollItemOfSlot, itemByName, enchantUp, forgeItem, forgeUnidentifiedUnique, isLordUnique, baseList, itemPower, visibleLabel, visibleShort, visibleValue, visiblePower, appraisalFee, canEquip, sellPrice, SMITH_SELL_MUL, MERCHANT_SELL_MUL, oddmentsTier, oddmentsPrice, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
-import { equipItem, unequipItem, identifyOwned, stowGear, lordGift, lordGiftOpen } from "../armory.ts";
-import { gearMods, affixEffect, counterWindow, parryAffix, parryDivisor, meleeAffix, lungeCritGrant, nimbleGrant, nimbleCooldown, onGearChanged, type GearMods, type GearScene, type ParriedAttack } from "../gear-effects.ts";
+import { rollItem, rollItemOfSlot, itemByName, historyLines, enchantUp, forgeItem, forgeUnidentifiedUnique, isLordUnique, baseList, itemPower, visibleLabel, visibleShort, visibleValue, visiblePower, appraisalFee, canEquip, sellPrice, SMITH_SELL_MUL, MERCHANT_SELL_MUL, oddmentsTier, oddmentsPrice, SLOT_LABEL, CONSUMABLES, consumableByKey, grantConsumable, type ConsumableDef } from "../items.ts";
+import { equipItem, unequipItem, identifyOwned, stowGear, lordGift, lordGiftOpen, markLordSlain, heirloomOpen, guardView, takeHeirloom, takeHeirAll, recordArmory, armoryPages } from "../armory.ts";
+import { gearMods, affixDesc, affixEffect, counterWindow, parryAffix, parryDivisor, meleeAffix, lungeCritGrant, nimbleGrant, nimbleCooldown, onGearChanged, type GearMods, type GearScene, type ParriedAttack } from "../gear-effects.ts";
 import { ARTIFACT_MIN_DEPTH, rollArtifact, rollBossGear, rollChest, rollKillGear, type GearTrail } from "../loot.ts";
 import {
   renderDeathLine, renderRediscovery, renderRumor, renderArcBeat, matchSetPiece, fillStoryletText, fillDungeonText, fillActorText,
@@ -424,10 +424,12 @@ function setPeek(name: string, sub: string): void {
   peekTimer = setTimeout(hidePeek, 4000);
 }
 /** 最期の残響（RFC・P1）：残響の1行 peek 文（形＋風化＋濁り）。予兆＝可読性 4-11A。 */
-function echoPeekLine(e: Echo): string {
+function echoPeekLine(e: Echo, guard: ReturnType<typeof guardView>): string {
   const base = e.kind === "calm" ? "静穏の残響――この周り（2マス）では、装備が滲ませる深蝕の澱みが凪ぐ。鎮めれば安らぐ。"
     : e.kind === "will" ? "遺言の残響――踏み込めば、遺した言葉と、最後の腕前が一度だけ届く。"
-    : e.kind === "guard" ? "守り手の残響――近くに、先代が守り抜いた遺品と、それを守る番人が眠る。鎮めれば静かに、鎮めねば番人が起きる。"
+    : e.kind === "guard" ? (!guard.loot ? "守り手の残響――守り抜かれた遺品は、もうここには無い。"
+      : guard.sleeper ? "守り手の残響――近くに、先代が守り抜いた遺品と、それを守る番人が眠る。鎮めれば静かに、鎮めねば番人が起きる。"
+      : "守り手の残響――近くに、先代が守り抜いた遺品がある。守って眠る番人は、いない。")
     : e.kind === "curse" ? "呪詛の残響――蝕の霧と、迷宮を呪った先代の怨念の影が澱む。討てば戦利品、鎮めれば晴れる。"
     : "残響が、静かに漂っている。";
   const w = e.stage === "alien" ? "　もはや面影は薄い。" : e.stage === "twisting" ? "　少しずつ、歪みはじめている。" : "";
@@ -559,12 +561,12 @@ function layEchoMiasma(): void {
 function setupEchoBoard(echo: NonNullable<Floor["echo"]>, fossil: Fossil, depth: number): void {
   if (!floor) return;
   if (echo.kind === "guard") {
-    // 守り手：遺品マス（先代の gearTags を復元）＋眠りの番人（未覚醒は floor.monsters に入れない＝room-aggro しない）。
-    const gear = fossil.origin.gearTags.find((g) => itemByName(g));
+    // 守り手：遺品マス（先代の heirlooms）＋眠りの番人（未覚醒は floor.monsters に入れない＝room-aggro しない）。
+    //   盤面が持つのは位置と、番人が目覚めたかどうかだけ。在るかどうかは、読むたびに guardView が世界から導く（設計書 §3.2.1）。
     const avoid = new Set<string>([`${player.x},${player.y}`, `${echo.x},${echo.y}`]);
     const tiles = echoFreeTilesNear(floor, echo.x, echo.y, 2, avoid);
-    if (!gear || tiles.length < 1) { floor.echo = null; return; } // 置けなければ残響を諦める（プレーンな化石）
-    echo.loot = { x: tiles[0].x, y: tiles[0].y, gear };
+    if (!heirloomOpen(world, fossil.id) || tiles.length < 1) { floor.echo = null; return; } // 置けなければ残響を諦める（プレーンな化石）
+    echo.loot = { x: tiles[0].x, y: tiles[0].y };
     if (tiles.length >= 2) echo.ward = { x: tiles[1].x, y: tiles[1].y, awake: false };
   } else if (echo.kind === "curse") {
     // 呪詛：蝕の霧（恒久＝turns 無し・鎮魂で消す）＋怨念の影（既存種 re-skin・敵性）。
@@ -623,8 +625,8 @@ function pickFloorEcho(): void {
     if (!f || !isEchoFossil(f)) continue; // 自血統＋相棒(wasCompanion)/縁者(wasAlly)（RFC・P2-A）。シード explorer は自然に除外。
     const echo = computeEcho(f, wt);
     if (!echo) continue;
-    // 守り手：相続済み（inherit）or 遺品が復元できない先代は残響化しない（遺品 dupe 防止・RFC 悪用対策）。
-    if (echo.kind === "guard" && (f.interventions.some((iv) => iv.type === "inherit") || !f.origin.gearTags.some((g) => itemByName(g)))) continue;
+    // 守り手：遺品を受け取れない先代（相続済み・遺品なし）は残響化しない（G15・G19）。
+    if (echo.kind === "guard" && !heirloomOpen(world, f.id)) continue;
     const gen = f.death.generationCreated ?? 0;
     if (!best || gen > best.gen) best = { f, x: fe.x, y: fe.y, kind: echo.kind, gen };
   }
@@ -674,13 +676,14 @@ function showPeek(x: number, y: number): void {
     if (f.echo && f.echo.x === x && f.echo.y === y) {
       const wf = world.fossils.find((ff) => ff.id === f.echo!.fossilId);
       const e = wf ? computeEcho(wf, worldTime(world)) : null;
-      if (wf && e) { const bn = echoBondNote(wf); const mf = echoMannerFlavor(wf); setPeek(`†　${wf.origin.name}の残響${echoBondTag(wf)}`, (bn ? bn + "　" : "") + echoPeekLine(e) + (mf ? "　" + mf : "")); return; } // P2-D：deathManner 第二形容を下層に
+      if (wf && e) { const bn = echoBondNote(wf); const mf = echoMannerFlavor(wf); setPeek(`†　${wf.origin.name}の残響${echoBondTag(wf)}`, (bn ? bn + "　" : "") + echoPeekLine(e, guardView(world, f.echo)) + (mf ? "　" + mf : "")); return; } // P2-D：deathManner 第二形容を下層に
     }
     setPeek("†　化石", fe.resolved ? "鎮まった亡骸。もう語らない。" : "何者かの亡骸が層に眠る。踏み込めば対面する。"); return;
   }
   // 最期の残響・守り手（RFC・P1-B）：遺品マス／眠る番人の peek。
-  if (vis && f.echo?.loot && !f.echo.loot.taken && f.echo.loot.x === x && f.echo.loot.y === y) { setPeek("遺　守り手の遺品", "先代が守り抜いた品。鎮めた亡骸なら静かに、鎮めていなければ番人が目覚める。"); return; }
-  if (vis && f.echo?.ward && !f.echo.ward.awake && f.echo.ward.x === x && f.echo.ward.y === y) { setPeek("番　眠りの番人", "遺品を守る者。まだ眠っている。鎮めずに遺品を奪えば、目を覚ます。"); return; }
+  const guard = guardView(world, f.echo);
+  if (vis && guard.loot?.x === x && guard.loot.y === y) { setPeek("遺　守り手の遺品", guardWords(f.echo!.fossilId, !!guard.sleeper).spot); return; }
+  if (vis && guard.sleeper?.x === x && guard.sleeper.y === y) { setPeek("番　眠りの番人", guardWords(f.echo!.fossilId, true).sleeper); return; }
   const ce = vis ? f.chests.find((c) => c.x === x && c.y === y) : undefined;
   if (ce) { setPeek("▭　宝箱", ce.opened ? "開け放たれている。中は空だ。" : "閉じたままの箱。罠のこともある。"); return; }
   // ノード・地形（泉/安/扉/階段は draw() が記憶描画する＝視界外でも答えてよい）。
@@ -743,6 +746,7 @@ function loadOrCreateWorld(): World {
 }
 let storageWarned = false; // ストレージ不可の警告は一度だけ（毎手のログ氾濫を避ける）
 const save = () => {
+  recordArmory(world); // 武具図鑑の取りこぼしの受け皿（ふだんは手に入れた・鑑定した時点で入っている。G20）
   try {
     store.set(KEYS.world, encodeWorld(world));
   } catch {
@@ -896,7 +900,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   wardName: () => { const e = floor?.echo; return e ? (floor?.monsters.find((m) => m.id === `ward_${e.fossilId}`)?.kind.name ?? null) : null; }, // P2-C E2E：番人の名（遺品の番人/歪んだ番人）
   echoStage: () => echoFossilStage(), // P2-C E2E：現在の残響の変質段階
   // ── 最期の残響（RFC・P1）E2E フック：自血統化石＋floor.echo を仕込み、表示/静穏/遺言の型を検証する。
-  spawnEcho: (kind: EchoKind, tone: string, dx: number, dy: number, opts?: { note?: string; exp?: number; gear?: string; name?: string; alien?: boolean; stage?: "weathered" | "twisting" | "alien" }) => {
+  spawnEcho: (kind: EchoKind, tone: string, dx: number, dy: number, opts?: { note?: string; exp?: number; gear?: string; nameOnly?: boolean; name?: string; alien?: boolean; stage?: "weathered" | "twisting" | "alien" }) => {
     if (!floor || !world.current) return null;
     const choice = ({ calm: "accept", will: "leave_will", guard: "guard_relic", curse: "curse_dungeon" } as const)[kind];
     const id = `echofossil_${world.fossils.length}`; // world.fossils はクリアしない＝グローバル一意（clearEchoFossils 後の id 衝突を防ぐ）
@@ -904,7 +908,7 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     const st = opts?.alien ? "alien" : (opts?.stage ?? "weathered");
     const dep = st === "weathered" ? floor.depth : 50;                      // weathered=浅い depthC／twisting・alien=depthC=1
     const ltg = st === "alien" ? -8 : st === "twisting" ? worldTime(world) - 2 : 0; // alien:gens 大→distort1／twisting:gens=2→distort0.4／weathered:gens≈worldTime で distort≈0
-    const fossil = { id, kind: "character", origin: { name: opts?.name ?? "先代", archetype: "wanderer", gearTags: opts?.gear ? [opts.gear] : [], epithet: "" }, death: { manner: "grievous", finalAct: { choice, note: opts?.note }, depth: dep, generationCreated: world.generation }, exposureAtDeath: opts?.exp ?? 0, bondAtDeath: 0, tonePole: tone as Fossil["tonePole"], interventions: [], lastTouchedGeneration: ltg, laidDepth: dep } as Fossil;
+    const fossil = { id, kind: "character", origin: { name: opts?.name ?? "先代", archetype: "wanderer", gearTags: opts?.gear ? [opts.gear] : [], epithet: "" }, death: { manner: "grievous", finalAct: { choice, note: opts?.note }, depth: dep, generationCreated: world.generation }, exposureAtDeath: opts?.exp ?? 0, bondAtDeath: 0, tonePole: tone as Fossil["tonePole"], interventions: [], lastTouchedGeneration: ltg, laidDepth: dep, ...testHeirlooms(opts) } as Fossil;
     world.fossils.push(fossil);
     const x = player.x + dx, y = player.y + dy;
     floor.fossils.push({ id: `fe_${id}`, fossilId: id, resolved: false, x, y });
@@ -919,7 +923,8 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   setEchoBoon: (c: "sword" | "spear" | "naginata" | null) => { echoBoon = c; },
   peekAt: (dx: number, dy: number) => { showPeek(player.x + dx, player.y + dy); const t = document.querySelector("#peek")?.textContent ?? ""; return t; },
   // 守り手/呪詛（P1-B）E2E：盤面状態の読み取り＋取得/撃破/浄化の直接トリガー（sheet 駆動は E2E 側）。
-  echoBoard: () => { const e = floor?.echo; if (!e) return null; return { kind: e.kind, loot: e.loot ? { x: e.loot.x, y: e.loot.y, taken: !!e.loot.taken } : null, ward: e.ward ? { x: e.ward.x, y: e.ward.y, awake: !!e.ward.awake } : null, shadeId: e.shadeId ?? null, purified: !!e.purified, miasma: (floor?.hazards ?? []).filter((h) => h.kind === "miasma").length, wardInMons: (floor?.monsters ?? []).some((m) => e.ward && m.id === `ward_${e.fossilId}` && m.hp > 0) }; },
+  //   loot の taken は盤面に保存しない、その場で導いた値。眠る番人は、在るときだけ返す（設計書 §3.2.1）。
+  echoBoard: () => { const e = floor?.echo; if (!e) return null; const g = guardView(world, e); return { kind: e.kind, loot: e.loot ? { x: e.loot.x, y: e.loot.y, taken: !g.loot } : null, ward: e.ward && (e.ward.awake || g.sleeper) ? { x: e.ward.x, y: e.ward.y, awake: !!e.ward.awake } : null, shadeId: e.shadeId ?? null, purified: !!e.purified, miasma: (floor?.hazards ?? []).filter((h) => h.kind === "miasma").length, wardInMons: (floor?.monsters ?? []).some((m) => e.ward && m.id === `ward_${e.fossilId}` && m.hp > 0) }; },
   triggerGuardTake: () => { void echoGuardTake(); },
   requiemFossil: (fossilId: string) => { const f = world.fossils.find((ff) => ff.id === fossilId); if (f) intervene(world, f.id, "requiem"); },
   killShade: () => { const e = floor?.echo; if (!floor || !e?.shadeId) return false; const m = floor.monsters.find((mm) => mm.id === e.shadeId); if (!m) return false; m.hp = 0; downOrKill(m, "怨念の影を討った。"); return true; },
@@ -941,12 +946,12 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   getGold: () => world.current?.gold ?? 0,
   // ── P2-A（相棒/縁者の残響）E2E：化石を world.fossils＋floor.fossils に注入し（floor.echo は設定しない）、
   //   実選定ゲート pickFloorEcho を通して採択されるか（相棒/縁者は採択・シード explorer は除外）を検証する。
-  injectEchoFossil: (choice: string, dx: number, dy: number, opts?: { bond?: "companion" | "ally"; seed?: boolean; gear?: string; name?: string; exp?: number }) => {
+  injectEchoFossil: (choice: string, dx: number, dy: number, opts?: { bond?: "companion" | "ally"; seed?: boolean; gear?: string; nameOnly?: boolean; name?: string; exp?: number }) => {
     if (!floor || !world.current) return null;
     const id = `p2fossil_${world.fossils.length}`; // world.fossils はクリアしない＝グローバル一意（floor.fossils 長では clear 後に衝突）
     const tone = choice === "curse_dungeon" ? "grudge" : "loss";
     const betrayed = opts?.bond === "companion" && choice === "curse_dungeon";
-    const f = { id, kind: opts?.seed ? "explorer" : "character", origin: { name: opts?.name ?? "誰か", archetype: "wanderer", gearTags: opts?.gear ? [opts.gear] : [], epithet: "" }, death: { manner: betrayed ? "betrayed" : "grievous", finalAct: { choice }, depth: floor.depth, generationCreated: world.generation }, exposureAtDeath: opts?.exp ?? 0, bondAtDeath: 0, tonePole: tone, interventions: [], lastTouchedGeneration: 0, laidDepth: floor.depth, ...(opts?.bond === "companion" ? { wasCompanion: true } : {}), ...(opts?.bond === "ally" ? { wasAlly: true } : {}) } as Fossil;
+    const f = { id, kind: opts?.seed ? "explorer" : "character", origin: { name: opts?.name ?? "誰か", archetype: "wanderer", gearTags: opts?.gear ? [opts.gear] : [], epithet: "" }, death: { manner: betrayed ? "betrayed" : "grievous", finalAct: { choice }, depth: floor.depth, generationCreated: world.generation }, exposureAtDeath: opts?.exp ?? 0, bondAtDeath: 0, tonePole: tone, interventions: [], lastTouchedGeneration: 0, laidDepth: floor.depth, ...(opts?.bond === "companion" ? { wasCompanion: true } : {}), ...(opts?.bond === "ally" ? { wasAlly: true } : {}), ...testHeirlooms(opts) } as Fossil;
     world.fossils.push(f);
     const x = player.x + dx, y = player.y + dy;
     floor.fossils.push({ id: `fe_${id}`, fossilId: id, resolved: false, x, y });
@@ -1120,7 +1125,8 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     if (which === "gear") void gearSheet(ch); else if (which === "appraise") void appraiseShop(); else if (which === "smithSell") void smithSell();
     else if (which === "homeDeposit") void homeDeposit(); else if (which === "homeView") void homeView(); else if (which === "oddmentsBuy") void oddmentsBuy();
     else if (which === "homeWithdraw") void homeWithdraw(); else if (which === "guild") void questBoard(); else if (which === "tavern") void questBoard("tavern"); else if (which === "events") void eventsScreen();
-    else if (which === "surface") void surfaceReturn(); else if (which === "retire") void retireFlow(); else return false; // 名品と依頼の E2E（2c）：どれも本体の入口そのもの
+    else if (which === "surface") void surfaceReturn(); else if (which === "retire") void retireFlow(); // 名品と依頼の E2E（2c）：どれも本体の入口そのもの
+    else if (which === "door") void returnViaDoor(); else if (which === "archive") { enterBuilding("archive"); void talkKeeper(); } else if (which === "smithLore") void smithLore(); else return false; // 亡骸の遺品と図鑑の E2E（2d）
     return true;
   },
   idSeed: (n: number) => { rng = makeRng(n >>> 0); return true; }, // 棚の抽選を再現できるように、画面側の乱数の種を固定する
@@ -1128,7 +1134,8 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
     const ch = world.current; if (!ch) return null;
     const row = (it: Item) => ({ name: it.name, base: it.baseName, affix: it.affix ?? null, enchant: it.enchant ?? 0, hidden: !!it.unidentified, unique: it.unique ?? null, history: it.history ?? null });
     return { gold: ch.gold, gifts: [...(world.lordGifts ?? [])], gen: world.generation, dive: world.diveCount ?? 0, pending: pendingDrops.length, busy, used: packUsed(ch), cap: packCapacity(ch), tomes: (ch.inventory ?? []).find((x) => x.key === "idscroll")?.qty ?? 0,
-      equipped: (["weapon", "armor", "relic", "bag"] as ItemSlot[]).map((sl) => ch.equipment[sl]).filter((x): x is Item => !!x).map(row), bag: (ch.gearBag ?? []).map(row), stash: (world.stashGear ?? []).map(row) };
+      equipped: (["weapon", "armor", "relic", "bag"] as ItemSlot[]).map((sl) => ch.equipment[sl]).filter((x): x is Item => !!x).map(row), bag: (ch.gearBag ?? []).map(row), stash: (world.stashGear ?? []).map(row),
+      book: world.armory ?? null, fossils: world.fossils.map((f) => ({ id: f.id, inherited: f.interventions.some((iv) => iv.type === "inherit"), heirlooms: f.heirlooms ? f.heirlooms.map(row) : null })) };
   },
   // ---- 段階2（2b）の銘の挙動 E2E 用（tools/e2e-affix.mjs）。装備の付け外しは本体と同じ入口（wear・doff）を通る。量や判定は足さない。 ----
   /** 試験の盤面：自分のまわり r マスを床にし、敵・地形・亡骸・宝箱などを片づけ、戦闘の一時の状態を下ろす。階段は隅へ寄せる。 */
@@ -1194,6 +1201,11 @@ try { if (typeof localStorage !== "undefined" && localStorage.getItem("sekitsui.
   afxMons: () => (floor?.monsters ?? []).map((m) => ({ id: m.id, alive: m.hp > 0, dx: m.x - player.x, dy: m.y - player.y, x: m.x, y: m.y, hp: m.hp, maxHp: m.kind.hp, weak: m.weak ?? 0, stunned: m.stunned ?? 0, intent: m.intent?.type ?? null })),
 }; } catch {}
 let afxHome: { f: Floor; x: number; y: number } | null = null; // 銘の E2E の足場（afxArena が、階ごとに1つ決める）
+/** 残響の E2E 用：品の名前（銘なし・強化なしの基）を渡されたら、実物を亡骸に持たせる。nameOnly＝名前だけ（対照用）。試験用の亡骸だけの扱い。 */
+function testHeirlooms(opts?: { gear?: string; nameOnly?: boolean }): { heirlooms?: Item[] } {
+  const it = opts?.gear && !opts.nameOnly ? forgeItem(opts.gear, null, 0) : null;
+  return it ? { heirlooms: [it] } : {};
+}
 /** 鑑定 E2E 用：指定の（基・銘・強化）の品。銘に "?" を渡すと、未鑑定の名品（宝箱・主と同じ作り方）。銘つきは、本物の抽選（奇物堂と同じ「必ず銘つき」）から同じ組が出るまで引く＝未鑑定のまま返る。 */
 function idTestGear(base: string, affix: string | null, enc: number): Item | null {
   if (!affix) return forgeItem(base, null, enc);
@@ -1333,6 +1345,7 @@ function draw() {
   const camX = clampCam(player.x - (VIEW_W >> 1), floor.w, VIEW_W);
   const camY = clampCam(player.y - (VIEW_H >> 1), floor.h, VIEW_H);
   cam = { x: camX, y: camY };
+  const guard = guardView(world, floor.echo); // 1回の描画で1度だけ導く（マスごとに亡骸を探さない）
   // テレグラフ（別表現）：移動予告＝行き先に敵の「残像グリフ」を薄く出す／攻撃予告＝自分のマスが
   // 討たれる→ @ が赤く明滅。抽象的な枠・点はやめ「敵がどこへ来るか」「自分が危ない」を直接見せる。
   const teleMove = new Set<number>();        // 敵が踏み込む先の床マス（背景ハイライト）
@@ -1408,8 +1421,8 @@ function draw() {
       const fe = floor.fossils.find((e) => e.x === x && e.y === y);
       if (fe) { glyph = "†"; cls = fe.resolved ? "g-fossil-quiet" : "g-fossil"; }
       // 最期の残響・守り手（RFC・P1-B）：遺品マス「遺」（金）／眠る番人「番」（淡）。覚醒後の番人は floor.monsters 側で描く。
-      if (floor.echo?.loot && !floor.echo.loot.taken && floor.echo.loot.x === x && floor.echo.loot.y === y) { glyph = "遺"; cls = "g-chest"; }
-      if (floor.echo?.ward && !floor.echo.ward.awake && floor.echo.ward.x === x && floor.echo.ward.y === y) { glyph = "番"; cls = "g-fossil-quiet"; }
+      if (guard.loot?.x === x && guard.loot.y === y) { glyph = "遺"; cls = "g-chest"; }
+      if (guard.sleeper?.x === x && guard.sleeper.y === y) { glyph = "番"; cls = "g-fossil-quiet"; }
       const ce = floor.chests.find((c) => c.x === x && c.y === y);
       if (ce) { glyph = "▭"; cls = ce.opened ? "g-chest-open" : "g-chest"; }
       if (floor.downed && floor.downed.x === x && floor.downed.y === y) { glyph = "&"; cls = "g-downed"; } // 手負いの冒険者（4-14C）
@@ -2170,7 +2183,7 @@ async function oddmentsLore() {
  *  busy は呼び出し側のロックを保ったまま確認する（false に落とすと開いたシートの裏で盤面が動き再入＝誤売バグの原因）。 */
 async function confirmSellGear(it: Item, gross: number): Promise<boolean> {
   const prevBusy = busy; busy = true;
-  const detail = it.unidentified ? `${visiblePower(it)}\n（正体不明のまま手放す）` : itemPower(it);
+  const detail = it.unidentified ? `${visiblePower(it)}\n（正体不明のまま手放す）` : itemPower(it) + historyBlock(it);
   const r = await sheet({
     text: `《${it.name}》／${SLOT_LABEL[it.slot]}\n${detail}\n\nこれを ＋${gross}金貨 で手放す。よろしいか？`,
     meta: "確認 ── 装備を売る",
@@ -2273,14 +2286,14 @@ async function smithLore() {
   const ch = world.current!;
   const anc = ch.lineage?.ancestorFossilId ? world.fossils.find((f) => f.id === ch.lineage.ancestorFossilId) : undefined;
   const ancWeapon = anc?.origin.gearTags?.[0];
-  const reclaimable = ancWeapon ? itemByName(ancWeapon) : null;
+  const reclaimable = !!anc && heirloomOpen(world, anc.id); // 名前（gearTags）は、品が無くなっても残る。取り戻せるかは、受け取りと同じ判定で言う（G19）
   const hint = !anc
     ? "「お前さんは、誰の得物も継いじゃいない。まあ、いずれ誰かの刻印を背負う日も来るさ」。"
     : reclaimable
       ? `「お前の血筋――${anc.origin.name} が握っていたのは《${ancWeapon}》だ。その亡骸に出会い、遺志を継げば、得物ごと取り戻せる」。`
-      : `「${anc.origin.name} の得物は《${ancWeapon}》。ありゃ既製の品じゃない……奪い返せるかは、お前次第だ」。`;
+      : `「お前の血筋――${anc.origin.name} の得物は《${ancWeapon}》だったな。……あの亡骸のもとに、もうお前が受け取れる得物は無い。儂が覚えているだけさ」。`;
   await sheet({
-    text: `鍛冶ヴァロは炉の火を見つめる。\n「斃れた探索者の得物には、持ち主の念が刻まれる。地に還っても、刃はあるじを忘れんのさ。\nその亡骸に出会い、遺志を〈継げ〉ば――得物は、また血の中へ戻ってくる」。\n\n${hint}`,
+    text: `鍛冶ヴァロは炉の火を見つめる。\n「斃れた探索者の得物には、持ち主の念が刻まれる。地に還っても、刃はあるじを忘れんのさ${anc && !reclaimable ? "" : "。\nその亡骸に出会い、遺志を〈継げ〉ば――得物は、また血の中へ戻ってくる"}」。\n\n${hint}`,
     meta: "武具屋 ── 先代の刻印武器（4-11E）", options: ["うなずく"],
   });
   busy = false;
@@ -3379,6 +3392,7 @@ async function talkKeeper(asKind?: string) {
   if (kind === "archive" && actIdx === 1) return void legendApprove();  // 旧キャラを伝説として承認する（4-4）
   if (kind === "archive" && actIdx === 2) return void lineageScene();   // 系譜をたどる
   if (kind === "archive" && actIdx === 3) return void keepsakeShelf();  // 拾得品を読み返す（読み物コレクション）
+  if (kind === "archive" && actIdx === 4) return void armoryScreen();   // 武具図鑑を開く（段階2d）
   if (kind === "smith" && actIdx === 0) return void smithBuyKind("weapon"); // 武器を買う
   if (kind === "smith" && actIdx === 1) return void smithSell();         // 拾い物を売る（袋を買い取る）
   if (kind === "smith" && actIdx === 2) return void smithLore();         // 先代の刻印武器について訊く（4-11E）
@@ -3687,7 +3701,7 @@ async function characterCreation() {
   let heirAnc: Fossil | undefined;
   if (heirs.length || dead.length) {
     const opts = [
-      ...heirs.map((f) => `${f.origin.name}の家督を襲名する（術を手厚く継ぎ・遺された装備を相続＝伝説の家系）`),
+      ...heirs.map((f) => `${f.origin.name}の家督を襲名する（術を手厚く継${f.heirlooms?.length ? "ぎ・遺された装備を相続" : "ぐ"}＝伝説の家系）`),
       ...dead.map((f) => `${f.origin.name}の血縁として（術を2つ選び継ぐ・地力が恒久的に高い＝大器晩成）`),
       ...dead.map((f) => `${f.origin.name}の弟子として（術4つを継ぎ・高いレベルから始まる＝先行逃げ切り）`),
       "誰とも関わりなく（継承なし・しがらみもなし）",
@@ -3706,13 +3720,10 @@ async function characterCreation() {
   }
   const ch = createCharacter(world, name, "wanderer", lineage);
   // 襲名の装備相続（4-14G・層2）：退隠した先代が身につけていた装備を、散逸させず heir が直接継ぐ。
-  if (heirAnc) {
-    for (const gname of heirAnc.origin.gearTags) {
-      const it = itemByName(gname);
-      if (it && !ch.equipment[it.slot]) wear(it); // 名前から作った品は鑑定済み（写しから移すへ変えるのは 2d）
-    }
-    log(`${heirAnc.origin.name}の遺した装備を受け継いだ。家督とともに。`, "cue");
-  }
+  //   遺品そのものを移す（写しを作らない＝同じ先代を次の世代がもう一度襲名しても、品は無い。G15・§10 の案 N）。人物を作るのと同じ同期の区間。
+  const heirGear = heirAnc ? takeHeirAll(world, heirAnc.id) : [];
+  for (const it of heirGear) if (ch.equipment[it.slot] || !wear(it).ok) stowGear(world, it);
+  if (heirAnc && heirGear.length) log(`${heirAnc.origin.name}の遺した装備を受け継いだ（${heirGear.map((it) => it.name).join("・")}）。家督とともに。`, "cue");
   // 序盤の丸腰を解消（テストプレイFB 2026-07-03・案A・ユーザー承認）：装備の空きスロットに最低限の支給品
   // （短刀＝攻+1／革鎧＝被ダメ-1・鑑定済み）を配る。継承で得た装備があればそちらを優先＝上書きしない。
   // 冒険者が丸腰で潜る不自然さの解消＝支給は最弱基ゆえ「終始シビア」の数値曲線は崩さない（序盤だけを緩める）。
@@ -6428,13 +6439,22 @@ function announceBossIntro(): void {
   //   startScene は旧トラックを 2.2 秒かけてフェードするので、最大3トラックが重なって音量が膨らむ。同期は各呼び出し側で1回だけ。
 }
 
+/** 主に宿っていた者の名（縁の無い主なら無し）。 */
+const lordHost = (mon: Monster): string | undefined => (mon.fossilId ? world.fossils.find((f) => f.id === mon.fossilId)?.origin.name : undefined);
+/** 主を討った：握っている武器に来歴を1行足し、銘の無い武器なら銘を刻む（段階2d・G17・G18。鎮める・名を呼ぶ決着では起きない）。 */
+function lordSlain(mon: Monster): void {
+  const before = world.current?.equipment.weapon?.name;
+  if (!floor || !markLordSlain(world, lordSection(floor.depth, { abyss: inAbyss }), lordHost(mon))) return;
+  const w = world.current!.equipment.weapon!;
+  log(`主を討った手応えが、${before}に刻まれた――${w.name}（${affixDesc(w.affix)}）。`, "cue");
+}
+
 /** A3（Phase A）：主を越えた実感を一行だけ残す。討つ／鎮める／名を呼ぶのどの決着でも同じ文＝縁の有無で焦点の差が付かないようにする。
  *  区切りを越えた一行は段階3の野営地で入れる。
  *  主の名品（段階2c）も、3つの決着が必ず通るここで待ち行列へ入れる。受け取れるかは engine が世界の印だけで決める（G14）。 */
 function bossCrossed(mon: Monster): void {
   log("主を越えた。", "cue");
-  const host = mon.fossilId ? world.fossils.find((f) => f.id === mon.fossilId)?.origin.name : undefined;
-  const gift = floor ? lordGift(world, lordSection(floor.depth, { abyss: inAbyss }), host) : null;
+  const gift = floor ? lordGift(world, lordSection(floor.depth, { abyss: inAbyss }), lordHost(mon)) : null;
   if (gift) { pendingDrops.push(gift); log(`主の去った跡に、${gift.name}が残されていた。`, "cue"); }
   updateBossMusic();
 }
@@ -6565,27 +6585,41 @@ async function equipPrompt(item: Item, queued = false) {
   const ch = world.current;
   if (!ch) return;
   const cur = ch.equipment[item.slot];
-  const wearable = canEquip(item);
-  const head = `${item.name} を手にした。（${visiblePower(item)}）`;
-  const stow = wearable ? "荷物にしまう（街/行商人で売る）" : "荷物にしまう（鑑定すれば身につけられる）";
-  const r0 = await sheet({
-    text: head + (cur ? `\n今の${SLOT_LABEL[item.slot]}：${visibleLabel(cur)}` : ""),
-    meta: `${SLOT_LABEL[item.slot]} ── 拾い物（荷物 ${packUsed(ch)}/${packCapacity(ch)}）`,
-    options: wearable
-      ? [cur ? `装備する（今の${SLOT_LABEL[item.slot]}は荷物へ）` : "装備する", stow, "見送る（置いていく）"]
-      : [stow, "見送る（置いていく）"],
-  });
-  const r = { pick: wearable ? r0.pick : r0.pick + 1 }; // 1=装備 2=しまう 3=見送る にそろえる
-  if (r.pick === 1 && wear(item).ok) {
-    sfx("equip");
-    log(`${item.name} を装備した（${itemPower(item)}）。`);
-    if (item.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
-    if (cur) await gearBagPush(cur); // 外した今の装備は袋へ（消失しない。満杯なら捨てる物を選ばせる）
-  } else if (r.pick === 1 || r.pick === 2) { // 装備を断られた品（未鑑定）も、消さずに荷物へ回す
+  const how = await askTake(ch, item);
+  if (how === "wear" && wear(item).ok) {
+    logWorn(item);
+    if (cur) await gearBagPush(cur, false, item); // 外した今の装備は袋へ（満杯なら、何を置くかを、品の名を出して選ばせる）
+  } else if (how !== "leave") { // 装備を断られた品（未鑑定）も、消さずに荷物へ回す
     await gearBagPush(item, queued);
   }
   save(); updateStatus(); // 装備変更を HUD に反映（槍⇔剣の踏み込みボタン表示など）
 }
+function logWorn(item: Item): void {
+  sfx("equip");
+  log(`${item.name} を装備した（${itemPower(item)}）。`);
+  if (item.exposurePerTurn) log("……身につけた途端、深みがじわりと滲む。", "warn");
+}
+
+/** 拾い物の窓。何を選んだかを返すだけで、世界には何も書かない（設計書 §3.3）。 */
+async function askTake(ch: Character, item: Item): Promise<"wear" | "stow" | "leave"> {
+  const cur = ch.equipment[item.slot];
+  const wearable = canEquip(item);
+  const head = `${item.name} を手にした。（${visiblePower(item)}）${historyBlock(item)}`;
+  const stow = wearable ? "荷物にしまう（街/行商人で売る）" : "荷物にしまう（鑑定すれば身につけられる）";
+  // 外す品が荷物に入らないなら、「荷物へ」とは言わない（容量は、着けたあとの姿で量る＝鞄の持ち替えもあるため）。
+  const fits = !cur || packFits({ ...ch, equipment: { ...ch.equipment, [item.slot]: item } }, cur);
+  const wearIt = !cur ? "装備する" : fits ? `装備する（今の${SLOT_LABEL[item.slot]}は荷物へ）` : `装備する（荷物がいっぱい。外す「${cur.name}」をどうするかは次に選ぶ）`;
+  const r0 = await sheet({
+    text: head + (cur ? `\n今の${SLOT_LABEL[item.slot]}：${visibleLabel(cur)}` : ""),
+    meta: `${SLOT_LABEL[item.slot]} ── 拾い物（荷物 ${packUsed(ch)}/${packCapacity(ch)}）`,
+    options: wearable
+      ? [wearIt, stow, "見送る（置いていく）"]
+      : [stow, "見送る（置いていく）"],
+  });
+  return (["wear", "stow", "leave"] as const)[(wearable ? r0.pick : r0.pick + 1) - 1] ?? "leave";
+}
+/** 品の来歴（段階2d）を、品の説明の末尾に足す行。来歴が無い・未鑑定なら空。 */
+const historyBlock = (it: Item): string => historyLines(it).map((l) => `\n――${l}`).join("");
 
 /** 袋から「同じ実体（参照）」の重複を除く防御。万一どこかで同一 Item オブジェクトが二重に入っても、
  *  売却/装備リストに二度現れて「持っていない物を売れる」状態（テストプレイFB・再発）を断つ。
@@ -6600,33 +6634,75 @@ function dedupeGearBag(ch: Character): void {
 
 /** 拾った装備を袋へ。満杯なら入れ替え（古いものを置いていく）か見送りを選ばせる。
  *  窓を全部閉じてから、置く・入れる（・主の名品の印）を、await を挟まずに行う（設計書 §3.3・§7）。 */
-async function gearBagPush(item: Item, queued = false): Promise<void> {
+async function gearBagPush(item: Item, queued = false, worn: Item | null = null): Promise<void> {
   const ch = world.current!;
-  ch.gearBag ??= [];
-  const cap = packCapacity(ch);
   // 主の名品は、受け取りの直前にもう一度、世界の印を確かめる（§4.0）。もう受け取っていれば、何も書かずに終える。
   // 待ち行列の品にだけ行う＝外した装備や亡骸から取り戻した品を、ここで消さない。
   const taken = () => queued && isLordUnique(item.unique) && !lordGiftOpen(world, item.unique!);
+  const room = await askRoom(ch, item, worn);
+  if (room.ok && taken()) return;
+  putInBag(ch, item, room);
+}
+/** 荷物へ入れる余地。ok=false＝見送る。drop＝入れ替えで置く品。 */
+type Room = { ok: boolean; drop: Item | null };
+/** 荷物に入るかを見て、満杯なら入れ替えの窓を開く。何を選んだかを返すだけで、世界には何も書かない（設計書 §3.3）。
+ *  worn＝item が「worn を装備して外した品」のとき。直前の窓の主役は worn なので、「これ」と言わず、着ける品と外す品の名を出す。 */
+async function askRoom(ch: Character, item: Item, worn: Item | null = null): Promise<Room> {
   if (!packFits(ch, item)) { // 荷物（武具＋消耗品）が満杯＝何かを置くか見送る
-    const swaps = ch.gearBag.filter((g) => packFitsAfterDrop(ch, g, item)); // 置いても枠が空かない品（天秤の皿の品）は出さない
-    const r = await sheet({
-      text: `荷物がいっぱいだ（${packUsed(ch)}/${cap}）。\n武具を置いて、これを入れるか？（薬を減らすなら持ち物から）`,
+    const swaps = (ch.gearBag ?? []).filter((g) => packFitsAfterDrop(ch, g, item)); // 置いても枠が空かない品（天秤の皿の品）は出さない
+    const full = `荷物がいっぱいだ（${packUsed(ch)}/${packCapacity(ch)}）。`;
+    const r = await sheet(worn ? {
+      text: `${full}\n装備する：${visibleLabel(worn)}\n外す：${visibleLabel(item)}\n外す「${item.name}」を荷物に入れるには、荷物の武具を1つ置いていくしかない。置いた品は戻らない。`,
+      meta: "荷物 ── 満杯（外す装備の行き先）",
+      options: [...swaps.map((g) => `荷物の「${visibleLabel(g)}」を置き、外した「${item.name}」を荷物に入れる`), `外した「${item.name}」を置いていく（失う）`],
+    } : {
+      text: `${full}\n武具を置いて、これを入れるか？（薬を減らすなら持ち物から）`,
       meta: "荷物 ── 満杯",
       options: [...swaps.map((g) => `「${visibleLabel(g)}」を置いて入れ替える`), "これを見送る"],
     });
-    const i = r.pick - 1;
-    if (i < 0 || i >= swaps.length) { log(`${item.name} は置いていった。`, "dim"); return; }
-    if (taken()) return;
-    const dropped = swaps[i];
-    ch.gearBag = ch.gearBag.filter((g) => g !== dropped);
+    const drop = swaps[r.pick - 1] ?? null;
+    return { ok: !!drop, drop };
+  }
+  return { ok: true, drop: null };
+}
+/** askRoom の答えのとおりに、置く・入れる（await を挟まない）。 */
+function putInBag(ch: Character, item: Item, room: Room): void {
+  if (!room.ok) { log(`${item.name} は置いていった。`, "dim"); return; }
+  if (room.drop) {
+    ch.gearBag = (ch.gearBag ?? []).filter((g) => g !== room.drop);
     stowGear(world, item);
-    log(`「${visibleLabel(dropped)}」を置き、${item.name} を荷物に入れた。`, "dim");
+    log(`「${visibleLabel(room.drop)}」を置き、${item.name} を荷物に入れた。`, "dim");
     return;
   }
-  if (taken()) return;
   stowGear(world, item);
   sfx("pickup");
-  log(`${item.name} を荷物にしまった（${packUsed(ch)}/${cap}）。街の武具屋か、迷宮の行商人に売れる。`, "dim");
+  log(`${item.name} を荷物にしまった（${packUsed(ch)}/${packCapacity(ch)}）。街の武具屋か、迷宮の行商人に売れる。`, "dim");
+}
+
+/** 亡骸の遺品を取り戻す（亡骸の場面と、守り手の遺品のマスに共通。段階2d・G15・G19）。
+ *  窓を全部（満杯の入れ替えも）閉じてから、await を挟まない1つの同期の区間で、継承の記録・品の移動・commit（番人の目覚めなど）を行う。
+ *  窓の前と途中では何も書かない＝途中で落ちても、品は亡骸にあり、もう一度受け取れる。受け取れなくなっていれば、何も書かずに false。 */
+async function reclaimHeirloom(fossil: Fossil, commit: (sleeper: boolean) => void): Promise<boolean> {
+  const ch = world.current, item = heirloomOpen(world, fossil.id) ? fossil.heirlooms![0] : null;
+  if (!ch || !item) return false;
+  const how = await askTake(ch, item);
+  const cur = ch.equipment[item.slot];
+  const toBag = how === "wear" ? cur : how === "stow" ? item : null; // 荷物へ入るのは、外す今の装備か、受け取る品
+  const room: Room = toBag ? await askRoom(ch, toBag, how === "wear" ? item : null) : { ok: true, drop: null };
+  const accept = how === "wear" || (how === "stow" && room.ok);
+  // ── ここから先は await を挟まない ──
+  const sleeper = !!guardView(world, floor?.echo?.fossilId === fossil.id ? floor.echo : null).sleeper;
+  const got = takeHeirloom(world, fossil.id, accept);
+  if (!got) return false;
+  for (const it of got) {
+    if (it !== item) { stowGear(world, it); continue; } // 亡骸の遺品は1つだけ。万一ほかにあっても、消さずに荷物へ
+    if (how === "wear" && wear(it).ok) { logWorn(it); if (cur) putInBag(ch, cur, room); }
+    else putInBag(ch, it, how === "wear" ? { ok: true, drop: null } : room);
+  }
+  log(accept ? `${ch.name}は${fossil.origin.name}の${item.name}を取り戻した。` : `${fossil.origin.name}の${item.name}は、亡骸のもとに残した。`, accept ? "" : "dim");
+  commit(sleeper);
+  save(); updateStatus();
+  return true;
 }
 
 /** 装備の売値（武具屋＝確実・高値／行商人＝便利・安値）。 */
@@ -7328,6 +7404,7 @@ function rewardKill(mon: Monster, killLine?: string) {
     sfx("boss_down");
     flashFx("warp");
     log(`★ ${mon.kind.name}を打ち倒した！`, "warn");
+    if (mon.boss === "area") lordSlain(mon); // 来歴と刻銘（討ったときだけ。主の名品が待ち行列に入るより先）
     if (mon.boss === "area") bossCrossed(mon); // A3/A4（Phase A）：越えた一行＋曲を迷宮へ戻す（縁なしの主＝3択シートを通らない経路もここで拾う）
     chronicle(world, "legend", `${ch.name}が深度${floor!.depth}で${mon.kind.name}を打ち倒した。`, [ch.id]);
     // 武具（loot.ts）：主と関所は確定、中ボスは高確率。主は深度20から秘宝も（手番末の装備プロンプトへ）
@@ -7400,7 +7477,8 @@ function plainFloor(nx: number, ny: number): boolean {
   const at = (p: { x: number; y: number } | null | undefined): boolean => !!p && p.x === nx && p.y === ny;
   if (f.monsters.some((m) => m.hp > 0 && at(m)) || at(companion) || summons.some(at)) return false;
   if (f.fossils.some((e) => !e.resolved && at(e)) || f.chests.some((c) => !c.opened && at(c))) return false;
-  if ((f.echo?.loot && !f.echo.loot.taken && at(f.echo.loot)) || (f.echo?.ward && !f.echo.ward.awake && at(f.echo.ward))) return false;
+  const guard = guardView(world, f.echo);
+  if (at(guard.loot) || at(guard.sleeper)) return false;
   if (at(f.downed) || at(f.delver) || at(f.aurelSite) || at(f.returnDoor) || at(f.stairsDown) || at(f.stairsUp)) return false;
   return true;
 }
@@ -7500,8 +7578,9 @@ function moveOrInteract(nx: number, ny: number): boolean {
   if (fe && !fe.resolved) { void fossilScene(fe); return true; }
 
   // 最期の残響・守り手（RFC・P1-B）：遺品マス＝取得（鎮魂済みなら静かに／未鎮魂なら番人覚醒）／眠る番人は道を塞ぐ。
-  if (f.echo?.loot && !f.echo.loot.taken && f.echo.loot.x === nx && f.echo.loot.y === ny) { void echoGuardTake(); return true; }
-  if (f.echo?.ward && !f.echo.ward.awake && f.echo.ward.x === nx && f.echo.ward.y === ny) { log("遺品の番人が、眠ったまま道を塞いでいる。", "dim"); return false; }
+  const guard = guardView(world, f.echo);
+  if (guard.loot?.x === nx && guard.loot.y === ny) { void echoGuardTake(); return true; }
+  if (guard.sleeper?.x === nx && guard.sleeper.y === ny) { log("遺品の番人が、眠ったまま道を塞いでいる。", "dim"); return false; }
 
   const ce = f.chests.find((c) => c.x === nx && c.y === ny);
   if (ce && !ce.opened) { void chestScene(ce); return true; }
@@ -7794,47 +7873,64 @@ async function maybeMerchantEncounter(): Promise<boolean> {
 }
 
 // ---------- 化石との対面（再発見 → 干渉） ----------
+/** 守り手の遺品のマスの案内（覗いた文・窓・選択肢）。眠る番人がいるか（guardView の sleeper）と、鎮魂の記録の有無だけで決める＝起きない目覚めを予告しない。 */
+function guardWords(fossilId: string, sleeper: boolean): { spot: string; sleeper: string; text: string; take: string } {
+  const f = world.fossils.find((x) => x.id === fossilId), name = f?.origin.name ?? "先代";
+  const calm = !!f?.interventions.some((iv) => iv.type === "requiem");
+  const none = "守って眠る番人は、いない。";
+  return {
+    spot: "先代が守り抜いた品。" + (calm ? "亡骸は鎮めてある。静かに受け取れる。" : sleeper ? "鎮めずに奪えば、眠る番人が目を覚ます。" : none),
+    sleeper: "遺品を守る者。まだ眠っている。" + (calm ? "亡骸は鎮めてある。もう抗わない。" : "鎮めずに遺品を奪えば、目を覚ます。"),
+    text: calm ? `${name}の遺品が、静かに横たわっている。すでに鎮めた亡骸だ${sleeper ? "――番人は、もう抗わない。" : "。"}`
+      : sleeper ? `${name}の遺品を、眠る番人が守っている。鎮めずに奪えば、番人は目を覚ますだろう。` : `${name}の遺品が、横たわっている。${none}`,
+    take: calm ? "静かに受け取る" : sleeper ? "奪う（番人が目を覚ます）" : "受け取る",
+  };
+}
 /** 最期の残響・守り手（RFC・P1-B）：遺品マスの取得。鎮魂済みなら静かに受け取り番人は崩れ、未鎮魂なら奪取で番人が覚醒する。inherit 記録で一度きり。 */
 async function echoGuardTake(): Promise<void> {
-  if (busy || !floor?.echo?.loot || floor.echo.loot.taken || !world.current) return;
-  const echo = floor.echo, loot = echo.loot!;
+  if (busy || !floor?.echo || !world.current) return;
+  const echo = floor.echo, guard = guardView(world, echo);
+  if (!guard.loot) return;
   const fossil = world.fossils.find((f) => f.id === echo.fossilId);
   if (!fossil) return;
   busy = true;
   sfx("ui");
   const requiemed = fossil.interventions.some((iv) => iv.type === "requiem");
-  const name = fossil.origin.name;
+  const name = fossil.origin.name, words = guardWords(fossil.id, !!guard.sleeper);
   const bondPre = echoBondNote(fossil) ? echoBondNote(fossil) + "\n" : ""; // P2-A：相棒/縁者なら認識の一文を前置
   const r = await sheet({
-    text: bondPre + (requiemed
-      ? `${name}の遺品が、静かに横たわっている。すでに鎮めた亡骸だ――番人は、もう抗わない。`
-      : `${name}の遺品を、眠る番人が守っている。鎮めずに奪えば、番人は目を覚ますだろう。`),
-    meta: "守り手の残響", options: requiemed ? ["静かに受け取る", "やめておく"] : ["奪う（番人が目を覚ます）", "やめておく"],
+    text: bondPre + words.text,
+    meta: "守り手の残響", options: [words.take, "やめておく"],
   });
   if (r.pick === 2) { busy = false; return; } // やめる＝非消費・非手番
-  const alien = computeVariation(fossil, worldTime(world)).stage === "alien"; // P2-C：放置で歪む＝歪んだ番人。★intervene(inherit) はクロックを巻き戻すので、その前に判定する。
-  loot.taken = true;
-  (world.flags ??= []).push(`echo_guard_${fossil.id}`); // 一度きり（farm 防止）
-  intervene(world, fossil.id, "inherit"); // 遺品の受け取り＝inherit 記録（冪等・重複取得なし）
-  const item = itemByName(loot.gear);
-  if (!requiemed && echo.ward && !echo.ward.awake) {
-    const depth = floor.depth;
-    const base = MONSTER_KINDS.find((k) => k.key === "brute") ?? MONSTER_KINDS[0];
-    const wmul = fossil.tonePole === "grudge" ? ECHO_GRUDGE_WARD_MUL : 1; // P2-B：怨念の番人は一段強い（易化させない方向のみ）
-    const amul = alien ? ECHO_ALIEN_WARD_MUL : 1;
-    const kind = { ...base, name: alien ? "歪んだ番人" : "遺品の番人", glyph: "番", hp: Math.round((14 + depth * 1.4) * wmul * amul), dmg: Math.round((3 + depth * 0.18) * wmul * amul), tier: 4, erratic: alien ? ECHO_ALIEN_ERRATIC : 0.05, ability: undefined };
-    floor.monsters.push({ id: `ward_${fossil.id}`, kind, hp: kind.hp, x: echo.ward.x, y: echo.ward.y, awake: true, intent: null });
-    echo.ward.awake = true;
-    planMonsters(floor, player, rng, companion);
-    sfx("hurt"); log(`${name}を守る番人が目を覚ました――遺品を奪う者を、討たんとする。`, "warn");
-  } else if (echo.ward) {
-    echo.ward = undefined; // 鎮魂済み＝番人は静かに崩れる
-    log("鎮めた亡骸の番人は、静かに崩れ落ちた。", "dim");
-  }
-  save();
-  if (item) { await equipPrompt(item); } else log("遺品は、もう形を保っていなかった。", "dim");
+  const alien = computeVariation(fossil, worldTime(world)).stage === "alien"; // P2-C：放置で歪む＝歪んだ番人。★継承の記録（takeHeirloom の中）はクロックを巻き戻すので、その前に判定する。
+  // 窓を全部閉じたあとの同期の区間で、受け取り（見送り）と番人の目覚めを一度に行う。奪うと選んだなら、品を見送っても番人は目覚める。
+  await reclaimHeirloom(fossil, (sleeper) => {
+    (world.flags ??= []).push(`echo_guard_${fossil.id}`);
+    if (!floor || !sleeper || !echo.ward) return;
+    if (!requiemed) {
+      const depth = floor.depth;
+      const base = MONSTER_KINDS.find((k) => k.key === "brute") ?? MONSTER_KINDS[0];
+      const wmul = fossil.tonePole === "grudge" ? ECHO_GRUDGE_WARD_MUL : 1; // P2-B：怨念の番人は一段強い（易化させない方向のみ）
+      const amul = alien ? ECHO_ALIEN_WARD_MUL : 1;
+      const kind = { ...base, name: alien ? "歪んだ番人" : "遺品の番人", glyph: "番", hp: Math.round((14 + depth * 1.4) * wmul * amul), dmg: Math.round((3 + depth * 0.18) * wmul * amul), tier: 4, erratic: alien ? ECHO_ALIEN_ERRATIC : 0.05, ability: undefined };
+      floor.monsters.push({ id: `ward_${fossil.id}`, kind, hp: kind.hp, x: echo.ward.x, y: echo.ward.y, awake: true, intent: null });
+      echo.ward.awake = true;
+      planMonsters(floor, player, rng, companion);
+      sfx("hurt"); log(`${name}を守る番人が目を覚ました――遺品を奪う者を、討たんとする。`, "warn");
+    } else log("鎮めた亡骸の番人は、静かに崩れ落ちた。", "dim"); // 盤面は書かなくてよい（guardView がもう出さない）
+  });
   busy = false;
   draw();
+}
+/** 亡骸の場面の継承：遺品があれば品を取り戻し（見送りもできる）、無ければ形質として継ぐ（名前から品は作らない。G15）。 */
+async function inheritFrom(ch: Character, fossil: Fossil): Promise<void> {
+  const crumble = (sleeper: boolean) => { log(inheritLine(fossil, rng)); if (sleeper) log("番人は静かに崩れ落ちた。", "dim"); };
+  if (await reclaimHeirloom(fossil, crumble)) return;
+  if (fossil.interventions.some((iv) => iv.type === "inherit")) return; // 窓の間に受け取れなくなっていた＝何も書かない
+  intervene(world, fossil.id, "inherit"); // 未完の目的を負う（4-12B）
+  log(inheritLine(fossil, rng));
+  ch.traits.push(`継承:${fossil.origin.gearTags[0] ?? fossil.origin.name}`);
 }
 async function fossilScene(fe: { fossilId: string; resolved: boolean }) {
   if (busy) return;
@@ -8026,17 +8122,7 @@ async function fossilScene(fe: { fossilId: string; resolved: boolean }) {
     }
     if (label === "遺志を継ぐ（受け継ぐ）") { // inheritance（遭-④）：loss 極の決着＝遺志を背負う（既存の継承機構を山場へ昇華）
       sfx("intervene");
-      intervene(world, fossil.id, "inherit"); // 未完の目的を負う（4-12B）
-      log(inheritLine(fossil, rng));
-      // 先代が握っていた武器を奪還＝実際に装備できる（4-11E）。武器でなければ形質として継ぐ。
-      const gear = fossil.origin.gearTags[0];
-      const reclaimed = gear ? itemByName(gear) : null;
-      if (reclaimed) {
-        log(`${ch.name}は${fossil.origin.name}の${gear}を取り戻した。`);
-        await equipPrompt(reclaimed);
-      } else {
-        ch.traits.push(`継承:${gear ?? fossil.origin.name}`);
-      }
+      await inheritFrom(ch, fossil);
       const before = ch.exposure;
       ch.exposure = Math.max(0, ch.exposure - 0.4); // 山場の決着＝legend_return と同格の人間性回復
       chronicle(world, "legend", `${ch.name}は${fossil.origin.name}の遺志を継いだ。`, [fossil.id, ch.id]);
@@ -8115,17 +8201,7 @@ async function fossilScene(fe: { fossilId: string; resolved: boolean }) {
       if (ash) { log(`${ash.name}の残響が、遺灰となって掌に宿った。いつか、傍らに喚び出せる。`, "cue"); sfx("seal"); }
     } else if (label.startsWith("遺されたもの")) {
       sfx("intervene");
-      intervene(world, fossil.id, "inherit"); // 未完の目的を負う（4-12B）
-      log(inheritLine(fossil, rng));
-      // 先代が握っていた武器を奪還＝実際に装備できる（4-11E）。武器でなければ形質として継ぐ。
-      const gear = fossil.origin.gearTags[0];
-      const reclaimed = gear ? itemByName(gear) : null;
-      if (reclaimed) {
-        log(`${ch.name}は${fossil.origin.name}の${gear}を取り戻した。`);
-        await equipPrompt(reclaimed);
-      } else {
-        ch.traits.push(`継承:${gear ?? fossil.origin.name}`);
-      }
+      await inheritFrom(ch, fossil);
     } else {
       // 立ち去る＝放置（4-12B）：因縁を未完のまま残す＝再来の種。intervene しない（変質の時計は進み続ける）
       const bond = ch.bonds.find((b) => b.entityRef === fossil.id);
@@ -8686,7 +8762,7 @@ async function manageBagGear(ch: Character, item: Item): Promise<boolean> {
   const combat = inCombatNow() && isCombatGearSlot(item.slot);
   if (!canEquip(item)) return manageUnidentified(ch, item); // 未鑑定＝「装備する」を出さない（G5）
   const r = await sheet({
-    text: `荷物の中の${SLOT_LABEL[item.slot]}：${visibleLabel(item)}`
+    text: `荷物の中の${SLOT_LABEL[item.slot]}：${visibleLabel(item)}${historyBlock(item)}`
       + (combat ? "\n※戦闘中――持ち替えると一手かかる（敵が動く）。" : ""),
     meta: "荷物 ── 武具",
     options: ["装備する", "置いていく（捨てる）", "戻る"],
@@ -8736,7 +8812,7 @@ async function swapSlot(ch: Character, slot: ItemSlot): Promise<boolean> {
   }
   const cells = matches.map((o) => ({ html: `<span class="chip ${GEAR_SLOT_CLS[slot]}">${SLOT_LABEL[slot]}</span><div class="nm">${visibleLabel(o.it)}</div>` }));
   if (cur) cells.push({ html: `<div class="nm" style="color:var(--tx-dim)">外して袋へしまう</div>` });
-  const lead = (cur ? `今の${SLOT_LABEL[slot]}：${visibleLabel(cur)}` : `今は${SLOT_LABEL[slot]}を着けていない。`)
+  const lead = (cur ? `今の${SLOT_LABEL[slot]}：${visibleLabel(cur)}${historyBlock(cur)}` : `今は${SLOT_LABEL[slot]}を着けていない。`)
     + (combat ? "\n※戦闘中――持ち替えると一手かかる（敵が動く）。" : "");
   const i = await chooseGrid({ title: `${SLOT_LABEL[slot]}を換える`, lead, cells, cancel: "やめる", cols: 1 });
   busy = false;
@@ -9134,6 +9210,33 @@ async function bestiaryScreen() {
     const sections: SheetSection[] = [{ rows }];
     if (lore) sections.push({ header: "寸評", rows: [{ text: lore }] });
     await sheet({ text: `${k.glyph}　${k.name}`, sections, meta: `図鑑 ── ${k.name}`, options: ["戻る"] });
+  }
+  busy = false;
+}
+
+/** 武具図鑑（段階2d・書記の館）。中身は engine（armoryPages）が決め、ここは並べるだけ。見つけた記録は世代を越えて残る。 */
+async function armoryScreen() {
+  busy = true;
+  const book = armoryPages(world);
+  const pages: { title: string; count: string; sections: SheetSection[] }[] = book.uniques.map((u) => ({
+    title: `名品 ── ${u.section === null ? "深度21より先" : `深度${u.section * 10 - 9}〜${u.section * 10}`}`,
+    count: `見つけた数 ${u.found}／${u.total}`,
+    sections: u.rows.map((x) => ({ rows: x
+      ? [{ text: `《${x.name}》（${SLOT_LABEL[x.slot]}）` }, ...(x.lore ? [{ text: x.lore, dim: true }] : []), { text: x.power }]
+      : [{ text: "？？？", dim: true }] })),
+  }));
+  pages.push({ title: "銘", count: `見つけた数 ${book.affixes.found}／${book.affixes.total}`,
+    sections: book.affixes.rows.length ? book.affixes.rows.map((a) => ({ rows: [{ text: `「${a.name}」` }, { text: a.desc, dim: true }] })) : [{ rows: [{ text: "まだ何も記されていない。", dim: true }] }] });
+  pages.push({ title: "基", count: `見つけた数 ${book.bases.reduce((n, b) => n + b.names.length, 0)}`,
+    sections: book.bases.map((b) => ({ header: SLOT_LABEL[b.slot], rows: [b.names.length ? { text: b.names.join("・") } : { text: "まだ何も記されていない。", dim: true }] })) });
+  for (;;) {
+    const i = await chooseGrid({
+      title: "武具図鑑", lead: "イェンが、正体の知れた武具を一つずつ書き留めている。鑑定した品だけが、ここに載る。",
+      cells: pages.map((p) => ({ html: `<div class="nm">${p.title}</div><div class="sub">${p.count}</div>` })), cancel: "閉じる", cols: 1,
+    });
+    const p = pages[i];
+    if (!p) break;
+    await sheet({ text: p.title, sections: p.sections, meta: `武具図鑑 ── ${p.count}`, options: ["戻る"] });
   }
   busy = false;
 }

@@ -1,4 +1,4 @@
-// 品の検査そのものの検査（手動・CI 外）。docs/stage-2-items-design.md §11 の G1〜G12 の「壊して確かめること」を写しの中で起こし、
+// 品の検査そのものの検査（手動・CI 外）。docs/stage-2-items-design.md §11 の「壊して確かめること」を写しの中で起こし、
 // 対応する検査（src/item-check.ts・tools/drop-budget.ts・tools/stress-save.ts・src/golden.ts・tools/determinism.ts・tools/e2e-identify.mjs・tools/e2e-affix.mjs）が、
 // 狙った不変条件で落ちることを確かめる。作業ツリーは変えない。
 // 実行: node --experimental-strip-types tools/item-mutation.ts            （engine の分だけ。3分ほど）
@@ -13,9 +13,9 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const I = "src/items.ts", A = "src/armory.ts", L = "src/loot.ts", M = "src/web/main.ts", G = "src/gear-effects.ts", DG = "src/dungeon.ts";
-const ITEM = "src/item-check.ts", DROP = "tools/drop-budget.ts", SAVE = "tools/stress-save.ts", GOLD = "src/golden.ts", DET = "tools/determinism.ts", E2E = "tools/e2e-identify.mjs", E2A = "tools/e2e-affix.mjs", E2M = "tools/e2e-masterwork.ts", E2Q = "tools/e2e-quest-items.ts";
+const ITEM = "src/item-check.ts", DROP = "tools/drop-budget.ts", SAVE = "tools/stress-save.ts", GOLD = "src/golden.ts", DET = "tools/determinism.ts", E2E = "tools/e2e-identify.mjs", E2A = "tools/e2e-affix.mjs", E2M = "tools/e2e-masterwork.ts", E2Q = "tools/e2e-quest-items.ts", E2H = "tools/e2e-heirloom.ts", E2R = "tools/e2e-armory.ts", E2C = "tools/e2e-echo.mjs";
 const Q = "src/quests.ts", PR = "src/progression.ts", MULTI = "tools/stress-multigens.ts", FMT = "tools/save-format-check.ts", W = "src/world.ts";
-const inBrowser = (script: string) => [E2E, E2A, E2M, E2Q].includes(script);
+const inBrowser = (script: string) => [E2E, E2A, E2M, E2Q, E2H, E2R, E2C].includes(script);
 type Mut = { id: string; what: string; run: string; expect: RegExp; args?: string[]; edits: [string, string, string][] };
 const MUTS: Mut[] = [
   // ---------- G1 銘は数字を足さない ----------
@@ -86,7 +86,7 @@ const MUTS: Mut[] = [
   { id: "G11-c", what: "外しても、ただの1歩と貫いたあとの会心を消さない", run: ITEM, expect: /❌ G11 全部外すと、好機は2手へ/, edits: [[G, "nimbleStep: temp.nimbleStep && kept(\"hurt\", \"nimbleFree\"),", "nimbleStep: temp.nimbleStep,"]] },
   { id: "G11-d", what: "未鑑定の品・枠の合わない品でも効かせる", run: ITEM, expect: /❌ G11 (未鑑定の品は効かない|枠の合わない品は効かない)/, edits: [[G, "if (!it || it.unidentified || it.slot !== slot) return null;", "if (!it) return null;"]] },
   { id: "G11-e", what: "荷物の品も読む（画面側が、効いている銘を荷物から作る）", run: DROP, expect: /❌ G10 engine の銘の関数を呼ぶ箇所が表と違う/, edits: [[M, "return gearMods(world.current?.equipment, scene);", "return gearMods({ weapon: world.current?.gearBag?.[0] ?? world.current?.equipment.weapon, armor: world.current?.equipment.armor }, scene);"]] },
-  { id: "G11-f", what: "拾い物の窓が、armory の関数を直に呼ぶ（装備を替えたあとの処理が抜ける）", run: DROP, expect: /❌ G11 装備の付け外しを呼ぶ箇所が表と違う/, edits: [[M, "  if (r.pick === 1 && wear(item).ok) {", "  if (r.pick === 1 && equipItem(world, item).ok) {"]] },
+  { id: "G11-f", what: "拾い物の窓が、armory の関数を直に呼ぶ（装備を替えたあとの処理が抜ける）", run: DROP, expect: /❌ G11 装備の付け外しを呼ぶ箇所が表と違う/, edits: [[M, "  if (how === \"wear\" && wear(item).ok) {", "  if (how === \"wear\" && equipItem(world, item).ok) {"]] },
   { id: "G11-j", what: "荷物の品の深蝕も数える", run: ITEM, expect: /❌ G11 荷物の品の深蝕は数えない/, edits: [["src/progression.ts", "[ch.equipment?.weapon, ch.equipment?.armor, ch.equipment?.relic].reduce(", "[ch.equipment?.weapon, ch.equipment?.armor, ch.equipment?.relic, ...(ch.gearBag ?? [])].reduce("]] },
   { id: "G11-k", what: "街の防衛戦でも、装備の深蝕を課す", run: DROP, expect: /❌ G11 装備の深蝕を課す箇所が表と違う/, edits: [[M, "  gearChanged(); // 街の防衛戦では銘が効かない", "  if (world.current) addExp(equipExposure(world.current));\n  gearChanged(); // 街の防衛戦では銘が効かない"]] },
   // ---------- G12 各銘は、決めた発動源でだけ効く ----------
@@ -164,6 +164,47 @@ const MUTS: Mut[] = [
   { id: "G14-o", what: "画面が、近接に壁ぎわを渡さない", run: E2M, args: ["--only=鶴嘴"], expect: /❌ 壁ぎわの敵へは、崩し鶴嘴が ×1.3/, edits: [[M, "byWall: !!floor && besideWall(floor, mon.x, mon.y)", "byWall: false"]] },
   { id: "G14-p", what: "依頼が、名品も納める", run: E2Q, expect: /❌ .*① 「進行中の事ども」/, edits: [[Q, "return !it.unique && questShape(q, it);", "return questShape(q, it);"]] },
   { id: "G14-q", what: "名品の断り書きを出さない", run: E2Q, expect: /❌ .*① 「進行中の事ども」/, edits: [[M, 'note: barred ? "（名品は納められない）" : ""', 'note: ""']] },
+  // ---------- G15〜G21 来歴・刻銘・亡骸の遺品・武具図鑑（2d） ----------
+  { id: "G15-a", what: "遺品が空のとき、名前から作る", run: ITEM, expect: /❌ G15 遺品の無い亡骸からは、品が出ない/, edits: [[A, "identify, isLordUnique,", "identify, itemByName, isLordUnique,"], [A, "items = f?.heirlooms ?? [];", "items = f?.heirlooms?.length ? f.heirlooms : (f?.origin.gearTags ?? []).flatMap((t) => itemByName(t) ?? []);"]] },
+  { id: "G15-b", what: "渡した遺品を、亡骸から外さない", run: MULTI, expect: /(④ 同じ名品が|⑤ )/, edits: [[A, "  if (f && items.length) f.heirlooms = [];\n", ""]] },
+  { id: "G15-c", what: "名前からの作り直しを、襲名に戻す（呼び出し箇所の照合）", run: DROP, expect: /❌ .*(itemByName|名前から)/, edits: [[M, "const heirGear = heirAnc ? takeHeirAll(world, heirAnc.id) : [];", "const heirGear = heirAnc ? heirAnc.origin.gearTags.flatMap((t) => itemByName(t) ?? []) : [];"]] },
+  { id: "G16-a", what: "来歴の行数を攻撃に足す", run: ITEM, expect: /❌ G16 /, edits: [[PR, "ch.stats.power + 1 + (ch.equipment?.weapon?.dmg ?? 0)", "ch.stats.power + 1 + (ch.equipment?.weapon?.history?.length ?? 0) + (ch.equipment?.weapon?.dmg ?? 0)"]] },
+  { id: "G17-a", what: "来歴の重複の確認を外す", run: ITEM, expect: /❌ G17 同じ（世代・潜行・区切り）では/, edits: [[A, 'if (!rows.some((h) => h.kind === "slew" && h.gen === gen && h.dive === dive && h.section === section)) {', "{"]] },
+  { id: "G17-b", what: "来歴の8行の上限を外す", run: ITEM, expect: /❌ G17 9回ぶん足して8行/, edits: [[A, "while (rows.length > HISTORY_MAX)", "while (rows.length > 99)"]] },
+  { id: "G17-c", what: "来歴を、最初の1行から落とす", run: ITEM, expect: /❌ G17 (9回ぶん足して8行|・G18 名品は)/, edits: [[A, "rows.splice(keep === 0 ? 1 : 0, 1)", "rows.splice(0, 1)"]] },
+  { id: "G18-a", what: "銘つきにも刻む", run: ITEM, expect: /❌ G18 銘つき・名品には刻まない/, edits: [[I, 'it.slot !== "weapon" || it.affix || it.unique', 'it.slot !== "weapon" || it.unique']] },
+  { id: "G19-a", what: "マスと番人を、盤面の値だけで出す（guardView が世界を見ない）", run: ITEM, expect: /❌ G19 guardView 受け取れる=false/, edits: [[A, "if (!echo?.loot || !heirloomOpen(world, echo.fossilId)) return", "if (!echo?.loot) return"]] },
+  { id: "G19-b", what: "確定の区間で、受け取れるかを確かめない", run: ITEM, expect: /❌ G19 もう一度は受け取れない/, edits: [[A, "  if (!heirloomOpen(world, fossilId)) return null;\n", ""]] },
+  { id: "G19-c", what: "亡骸の遺品を、値の写しにしない", run: ITEM, expect: /❌ G19 握っていた武器だけが/, edits: [[W, "heirlooms: asHeirlooms([ch.equipment?.weapon]),", "heirlooms: ch.equipment?.weapon ? [ch.equipment.weapon] : [],"]] },
+  { id: "G19-d", what: "盤面の遺品のマスを、guardView を通さずに読む", run: DROP, expect: /❌ G19 守り手の残響の盤面を直接読み書きする箇所が表と違う/, edits: [[M, "  if (guard.loot?.x === nx && guard.loot.y === ny) { void echoGuardTake(); return true; }", "  if (f.echo?.loot?.x === nx && f.echo.loot.y === ny) { void echoGuardTake(); return true; }"]] },
+  { id: "G20-a", what: "鑑定したときの図鑑の記録を外す", run: ITEM, expect: /❌ G20 鑑定した時点で入る/, edits: [[A, "  const done = identify(item);\n  recordArmory(world);", "  const done = identify(item);"]] },
+  { id: "G21-a", what: "化石化で、図鑑を空にする", run: MULTI, expect: /⑤ 図鑑か受け取りの印が減った/, edits: [[W, "  maybeFossilizeBondedActor(world, ch);\n", "  maybeFossilizeBondedActor(world, ch); world.armory = { bases: [], affixes: [], uniques: [] };\n"]] },
+  // ---------- 2d：実ブラウザ（--e2e のときだけ） ----------
+  { id: "G15-d", what: "取り戻しで、写しを渡す（takeHeirloom を呼ばない）", run: E2H, args: ["--only=亡骸から"], expect: /❌ 亡骸から (wear|stow): 長剣は世界に1つ/, edits: [[M, "const got = takeHeirloom(world, fossil.id, accept);", "const got: Item[] | null = accept ? [{ ...item }] : [];"]] },
+  { id: "G15-e", what: "襲名を、名前からの作り直しに戻す", run: E2H, args: ["--only=襲名"], expect: /❌ 襲名2代目/, edits: [[M, "const heirGear = heirAnc ? takeHeirAll(world, heirAnc.id) : [];", "const heirGear = heirAnc ? heirAnc.origin.gearTags.flatMap((t) => itemByName(t) ?? []) : [];"]] },
+  { id: "G19-e", what: "継承の記録を、窓の前に付ける", run: E2H, args: ["--only=窓の途中"], expect: /❌ .*窓の途中では、継承の記録が無い/, edits: [[M, "  const how = await askTake(ch, item);\n  const cur = ch.equipment[item.slot];\n  const toBag", "  intervene(world, fossil.id, \"inherit\");\n  const how = await askTake(ch, item);\n  const cur = ch.equipment[item.slot];\n  const toBag"]] },
+  { id: "G19-f", what: "取り戻しを、名前からの作り直しに戻す", run: E2H, args: ["--only=マスから"], expect: /❌ マスから (wear|stow): 銘・強化・来歴がそのまま/, edits: [[M, "const got = takeHeirloom(world, fossil.id, accept);", "const got = takeHeirloom(world, fossil.id, accept)?.map((x) => itemByName(x.name) ?? x) ?? null;"]] },
+  { id: "G19-g", what: "マスと番人を、盤面の値だけで出す（画面）", run: E2H, args: ["--only=潜行だけ古い"], expect: /❌ .*潜行だけ古い: マスも眠る番人も/, edits: [[A, "if (!echo?.loot || !heirloomOpen(world, echo.fossilId)) return", "if (!echo?.loot) return"]] },
+  { id: "G19-h", what: "眠る番人の描画を、盤面の目覚めだけで決める", run: E2H, args: ["--only=亡骸から"], expect: /❌ 亡骸から .*: マスも眠る番人も/, edits: [[M, 'if (guard.sleeper?.x === x && guard.sleeper.y === y) { glyph = "番"', 'if (floor.echo?.ward && !floor.echo.ward.awake && floor.echo.ward.x === x && floor.echo.ward.y === y) { glyph = "番"']] },
+  { id: "G19-i", what: "眠る番人が道を塞ぐ判定を、盤面の目覚めだけで決める", run: E2H, args: ["--only=亡骸から"], expect: /❌ 亡骸から .*: 番人のいた所を通れる/, edits: [[M, "  if (guard.sleeper?.x === nx && guard.sleeper.y === ny) {", "  if (f.echo?.ward && !f.echo.ward.awake && f.echo.ward.x === nx && f.echo.ward.y === ny) {"]] },
+  { id: "G19-j", what: "名前だけの亡骸にも、守り手の残響を置く", run: E2H, args: ["--only=残響を置く条件"], expect: /❌ 対照: 品の名前だけの亡骸には、置かれない/, edits: [[M, '    if (echo.kind === "guard" && !heirloomOpen(world, f.id)) continue;\n', ""], [M, "if (!heirloomOpen(world, fossil.id) || tiles.length < 1)", "if (tiles.length < 1)"]] },
+  { id: "G19-k", what: "試験用の入口が、名前だけを持たせる", run: E2C, expect: /❌ .*⑦/, edits: [[M, "  return it ? { heirlooms: [it] } : {};", "  return it ? {} : {};"]] },
+  { id: "G19-l", what: "試験用の echoBoard の taken を、盤面から読む", run: E2C, expect: /❌ .*⑦/, edits: [[M, "taken: !g.loot }", "taken: !!(e.loot as { taken?: boolean }).taken }"]] },
+  { id: "G19-m", what: "崩れ落ちた一行を、番人がいなくても出す", run: E2H, args: ["--only=盤面〈"], expect: /❌ .*崩れ落ちた一行は、眠る番人がいて/, edits: [[M, "const sleeper = !!guardView(world, floor?.echo?.fossilId === fossil.id ? floor.echo : null).sleeper;", "const sleeper = true;"]] },
+  // --- #434 の検収の指摘（満杯で装備・番人の案内・鍛冶の話）---
+  { id: "P434-a", what: "満杯で装備したとき、外す品の名を出さない（「これを見送る」に戻す）", run: E2H, args: ["--only=満杯で装備 "], expect: /❌ 満杯で装備 .*: どの選択肢も、外した/, edits: [[M, "how === \"wear\" ? item : null)", "null)"]] },
+  { id: "P434-b", what: "拾い物の窓が、満杯でも「荷物へ」と言う", run: E2H, args: ["--only=満杯で装備 "], expect: /❌ 満杯で装備 .*: 装備の選択肢が/, edits: [[M, "const fits = !cur || packFits(", "const fits = true || packFits("]] },
+  { id: "P434-c", what: "ふつうの拾い物だけ、外す品の名を出さない", run: E2H, args: ["--only=満杯で装備 拾い物"], expect: /❌ 満杯で装備 拾い物.*: どの選択肢も、外した/, edits: [[M, "await gearBagPush(cur, false, item);", "await gearBagPush(cur);"]] },
+  { id: "P434-d", what: "置いていくと答えても、外した品を荷物へ入れる", run: E2H, args: ["--only=満杯で装備 "], expect: /❌ 満杯で装備 .*置いていく: .*どこにも無い/, edits: [[M, "if (cur) putInBag(ch, cur, room); }", "if (cur) stowGear(world, cur); }"]] },
+  { id: "P434-e", what: "マスの案内が、眠る番人を見ない（いつも居ると言う）", run: E2H, args: ["--only=案内"], expect: /❌ 案内〈番人 (目覚め|なし)・鎮めていない〉: マスを覗いた文/, edits: [[M, "guardWords(f.echo!.fossilId, !!guard.sleeper).spot", "guardWords(f.echo!.fossilId, true).spot"]] },
+  { id: "P434-f", what: "窓と選択肢が、眠る番人を見ない（いつも居ると言う）", run: E2H, args: ["--only=案内"], expect: /❌ 案内〈番人 (目覚め|なし)・鎮めていない〉: 窓と選択肢/, edits: [[M, "guardWords(fossil.id, !!guard.sleeper)", "guardWords(fossil.id, true)"]] },
+  { id: "P434-g", what: "亡骸を覗いた文が、いつも番人が眠ると言う", run: E2H, args: ["--only=案内"], expect: /❌ 案内〈番人 (目覚め|なし).*: 亡骸を覗いた文/, edits: [[M, "      : guard.sleeper ? \"守り手", "      : true ? \"守り手"]] },
+  { id: "P434-h", what: "案内が、鎮魂の記録を見ない", run: E2H, args: ["--only=案内"], expect: /❌ 案内〈番人 眠り・鎮めた〉: 窓と選択肢/, edits: [[M, "const calm = !!f?.interventions.some((iv) => iv.type === \"requiem\");", "const calm = false;"]] },
+  { id: "P434-i", what: "鍛冶の話を、名前が読めるかで決める", run: E2H, args: ["--only=鍛冶の話"], expect: /❌ 鍛冶の話〈もう取り戻した〉/, edits: [[M, "const reclaimable = !!anc && heirloomOpen(world, anc.id);", "const reclaimable = !!ancWeapon && !!itemByName(ancWeapon);"]] },
+  { id: "G17-d", what: "鎮めた・名を呼んだときにも来歴を付ける", run: E2H, args: ["--only=主を"], expect: /❌ 主を(鎮める|名を呼ぶ): 来歴も刻銘も付かない/, edits: [[M, "  log(\"主を越えた。\", \"cue\");\n", "  log(\"主を越えた。\", \"cue\"); lordSlain(mon);\n"]] },
+  { id: "G20-b", what: "図鑑へ、保存に成功したときだけ記録する（鑑定した時点と、保存の直前の記録を外す）", run: E2R, args: ["--only=保存に失敗"], expect: /❌ 鑑定 → 保存に失敗 → 売る/, edits: [[A, "  const done = identify(item);\n  recordArmory(world);", "  const done = identify(item);"], [M, "  recordArmory(world); // 武具図鑑の取りこぼし", "  // 武具図鑑の取りこぼし"]] },
+
+  { id: "G20-c", what: "保存の直前の図鑑の記録を外す", run: E2R, args: ["--only=図鑑の無い記録"], expect: /❌ 図鑑の無い記録も開けて/, edits: [[M, "  recordArmory(world); // 武具図鑑の取りこぼし", "  // 武具図鑑の取りこぼし"]] },
 ];
 
 const onlyE2E = process.argv.includes("--e2e-only"), withE2E = onlyE2E || process.argv.includes("--e2e");
