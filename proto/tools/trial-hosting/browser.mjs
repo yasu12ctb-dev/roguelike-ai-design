@@ -3,9 +3,8 @@
 //   実行: cd proto && npm ci && PW_CHROMIUM="..." node --experimental-strip-types tools/trial-hosting/browser.mjs [--only 文字列]
 //     候補の出力を試すとき（§9 の G6②「配信する6点」。作り直さず、その6点をそのまま開く。違うものなら、始める前に止まる）:
 //       … browser.mjs --candidate 出力 --sha SHA --files 6点の指紋 --config 設定のハッシュ --target プロジェクト/サイト
-//     付けなければ、架空の配信先で作った見本で試す。
-//   playwright は package.json に入れない（ほかの e2e と同じ）。「エミュレータ」の場面は、入っている firebase を、空の HOME と架空のプロジェクトで動かす。
-import { spawn } from "node:child_process";
+//     付けなければ、架空の配信先で作った見本で試す。「エミュレータ」の場面は見本だけ（候補では Firebase CLI を起動しない。emulator.mjs）。
+//   playwright は package.json に入れない（ほかの e2e と同じ）。エミュレータは、入っている firebase を、空の HOME と架空のプロジェクトで動かす。
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -16,7 +15,8 @@ import { maxHp } from "../../src/progression.ts";
 import { KEYS, decodeDive, encodeDive, encodeWorld, openWorld } from "../../src/save-format.ts";
 import { createCharacter, newWorld } from "../../src/world.ts";
 import { REPO, checkCandidate, checkSource } from "./build.mjs";
-import { childEnv, findCli } from "./deploy.mjs";
+import { findCli } from "./deploy.mjs";
+import { EMULATOR, scenesOf, startEmulator } from "./emulator.mjs";
 import { TARGET as SAMPLE, prepare, serve } from "./test.mjs";
 import { checkLive, hostOf, readArgs, readTarget } from "./verify.mjs";
 
@@ -123,20 +123,20 @@ const jobs = {
     await kill(q); const live = await screen(q); await q.close(); q = await e.play(); const after = boardOf(decodeDive("dive", (await e.store(q))[KEYS.dive])), shown = await screen(q);
     ok("G6② 書込みの失敗を入れると、不一致として見つかる", live.cells.includes("扉") && after.boss && !after.door && !same(live, shown)); await e.ctx.close();
   },
-  "エミュレータ": async () => {
+  [EMULATOR]: async () => {
     const box = join(root, "emu"), port = await new Promise((r) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const n = s.address().port; s.close(() => r(n)); }); }); cpSync(w.outA, box, { recursive: true }); mkdirSync(join(root, "home"));
     const cfg = JSON.parse(readFileSync(join(box, "firebase.json"), "utf8")); writeFileSync(join(box, "firebase.json"), JSON.stringify({ ...cfg, emulators: { hosting: { host: "127.0.0.1", port }, ui: { enabled: false }, hub: { host: "127.0.0.1", port: 0 }, logging: { host: "127.0.0.1", port: 0 }, singleProjectMode: true } }));
-    let log = ""; const cli = findCli(process.env), run = spawn(process.execPath, [cli.script, "emulators:start", "--only", "hosting", "--project", TARGET.projectId, "--config", "firebase.json"], { cwd: box, env: { ...childEnv(process.env), HOME: join(root, "home") }, stdio: ["ignore", "pipe", "pipe"] });
+    let log = ""; const cli = findCli(process.env), run = startEmulator({ projectId: SAMPLE.projectId, cwd: box, home: join(root, "home"), cli });
     for (const s of [run.stdout, run.stderr]) s.on("data", (b) => { log += b; });
     try {
       let up = false; for (let i = 0; i < 120 && !up && run.exitCode === null; i++) { await new Promise((r) => setTimeout(r, 250)); up = /All emulators ready/.test(log); }
-      const bad = up ? await checkLive(TARGET, w.cA, { fetcher: (u, o) => fetch(`http://127.0.0.1:${port}${new URL(u).pathname}`, o) }) : [`起動しない: ${log.slice(-400)}`];
+      const bad = up ? await checkLive(SAMPLE, w.cA, { fetcher: (u, o) => fetch(`http://127.0.0.1:${port}${new URL(u).pathname}`, o) }) : [`起動しない: ${log.slice(-400)}`];
       ok("G2・G4・G5 Hosting エミュレータ: 6点・ヘッダー・404（未知のパスを含む）", bad.length === 0, bad.join(" ／ "));
     } finally { if (run.exitCode === null) { run.kill("SIGINT"); await Promise.race([new Promise((r) => run.once("close", r)), new Promise((r) => setTimeout(r, 8000))]); if (run.exitCode === null) run.kill("SIGKILL"); } }
   },
 };
 try {
   // 場面ごとに別の端末なので、並べて走らせる
-  await Promise.all(Object.entries(jobs).filter(([n]) => n.includes(only)).map(([n, f]) => f().catch((e) => ok(`${n}: 途中で止まった`, false, e.message.split("\n")[0]))));
+  await Promise.all(scenesOf(Object.keys(jobs), { candidate, only }).map((n) => jobs[n]().catch((e) => ok(`${n}: 途中で止まった`, false, e.message.split("\n")[0]))));
 } finally { await browser.close(); rmSync(root, { recursive: true, force: true }); }
 const ng = results.filter((x) => !x).length; console.log(ng || !results.length ? `不合格 ${ng}件（全 ${results.length}件）` : `全部合格（${results.length}件）`); process.exitCode = ng || !results.length ? 1 : 0;

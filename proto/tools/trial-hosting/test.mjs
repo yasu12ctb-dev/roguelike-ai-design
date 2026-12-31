@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as verify from "./verify.mjs";
 import * as builder from "./build.mjs";
 import * as deployer from "./deploy.mjs";
+import * as emulator from "./emulator.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)), REPO = builder.REPO;
 export const TARGET = { projectId: "demo-trial-example", siteId: "demo-trial-example" }; // 架空
@@ -248,6 +249,26 @@ async function deployTests(D0, V, w, root) {
   return fails;
 }
 
+// ---------- 候補の試験では Firebase CLI を起動しない ----------
+export async function sceneTests(E, root) {
+  const fails = [], ok = (name, cond) => { if (!cond) fails.push(name); }, cli = { script: join(HERE, "fake-cli.mjs") };
+  /** browser.mjs と同じ選び方で場面を動かし、偽の CLI の起動を数える。 */
+  const run = async (o, projectId) => {
+    const box = mkdtempSync(join(root, "scene-")), cwd = join(box, "emu"), ran = []; mkdirSync(cwd);
+    const jobs = { G3: async () => { ran.push("G3"); }, "G6②": async () => { ran.push("G6②"); }, [E.EMULATOR]: async () => { ran.push(E.EMULATOR); const p = E.startEmulator({ projectId, cwd, home: box, cli }); await new Promise((r) => p.once("close", r)); } };
+    let stopped = false; for (const n of E.scenesOf(Object.keys(jobs), o)) await jobs[n]().catch(() => { stopped = true; });
+    const calls = existsSync(join(box, "calls.jsonl")) ? readFileSync(join(box, "calls.jsonl"), "utf8").trim().split("\n").map((x) => JSON.parse(x)) : [];
+    return { ran: ran.join(" "), calls, stopped };
+  };
+  const all = `G3 G6② ${E.EMULATOR}`, s = await run({ candidate: null }, TARGET.projectId);
+  ok("見本: 全部の場面を動かし、架空のIDで1回だけ起動する", s.ran === all && !s.stopped && s.calls.length === 1 && JSON.stringify(s.calls[0].args) === JSON.stringify(["emulators:start", "--only", "hosting", "--project", "demo-trial-example", "--config", "firebase.json"]));
+  ok("見本: 名指しで動かせる", (await run({ candidate: null, only: E.EMULATOR }, TARGET.projectId)).calls.length === 1);
+  for (const id of ["trial-example", "demo-cand-example"]) for (const only of ["", E.EMULATOR]) { const r = await run({ candidate: { sha: "x" }, only }, id); ok(`候補（${id}${only && "・名指し"}）: 起動0回で、ほかの場面は減らない（${r.calls.length}回・${r.ran}）`, r.calls.length === 0 && !r.stopped && r.ran === (only ? "" : "G3 G6②")); }
+  for (const id of ["trial-example", "x-demo-example"]) { const r = await run({ candidate: null }, id); ok(`demo- でないID（${id}）は、起動する前に断る`, r.calls.length === 0 && r.stopped); }
+  const src = readFileSync(join(HERE, "browser.mjs"), "utf8"); ok("browser.mjs は、CLI の起動と場面の選び方を emulator.mjs だけに任せる", !src.includes("child_process") && src.includes("scenesOf(Object.keys(jobs), { candidate, only })") && src.includes("startEmulator({ projectId: SAMPLE.projectId,"));
+  return fails;
+}
+
 // ---------- 条件を1つずつ外す ----------
 const VERIFY_CUTS = [
   ["いまの状態: 停止中の応答を見ない", 'resp.kind === "none" ? { kind: "停止中", id: head.id } : UNDECIDED', '{ kind: "停止中", id: head.id }'],
@@ -279,6 +300,7 @@ const LIVE_CUTS = [
   ["応答: 5xx を読めたとする", "r.status >= 500 || ", ""], ["応答: 本体の名前とハッシュを比べない", "app && apps[app] === app ?", "app ?"], ["応答: 別の版の本体を見ない", " && Object.values(apps).filter((v) => v !== \"-\").length === 1", ""], ["応答: 2つの入口を比べない", ' && files["/"] === files["index.html"]', ""],
   ["公開後: no-store を見ない", "bad.push(`no-store が無い: ${where}`)", "void 0"], ["公開後: X-Robots-Tag を見ない", "bad.push(`X-Robots-Tag が無い: ${where}`)", "void 0"], ["公開後: 404 を見ない", "bad.push(`404 でない: /${f}`)", "void 0"], ["公開後: 中身を比べない", "bad.push(`中身が違う: ${origin}${f}`)", "void 0"],
 ];
+const SCENE_CUTS = [["場面: 候補でもエミュレータを動かす", " && !(candidate && n === EMULATOR)", ""], ["場面: demo- でないIDを断らない", "if (!/^demo-/.test(projectId)) throw", "if (false) throw"], ["場面: demo- を途中でもよいとする", "/^demo-/", "/demo-/"]];
 const DEPLOY_CUTS = [
   ["送信直前の照合をしない", "if (!beforeSend(now, approved)) throw", "if (false) throw"], ["環境変数を見ない", "if (vars.length) throw", "if (false) throw"], ["環境変数を全部渡す", "env: childEnv(env) }", "env }"], ["前の送信を見ない", 'if (!["none", "reflected", "closed"].includes(a.previous)) throw', "if (false) throw"],
   ["出力を起動の直前に見ない", "checkCandidate({ out, sha", "void ({ out, sha"], ["コミットと先端を見ない", "checkSource(a.sha, {", "void ({"], ["出力を、応答を待つ前に見る", "const approved = parseState(a.approved), ", "checkCandidate({ out, sha: a.sha, files: a.files, config: a.config, target, targetLine: a.target, repo }); const approved = parseState(a.approved), ", "    checkCandidate({ out, sha: a.sha, files: a.files, config: a.config, target, targetLine: a.target, repo });\n    say(", "    say("],
@@ -288,7 +310,7 @@ const DEPLOY_CUTS = [
 let serial = 0;
 /** 道具の写しを作り、1か所だけ変えて読み込む。 */
 async function cut(root, file, ...pairs) {
-  const dir = join(root, `cut-${serial++}`); mkdirSync(dir); for (const f of ["verify.mjs", "build.mjs", "deploy.mjs"]) cpSync(join(HERE, f), join(dir, f));
+  const dir = join(root, `cut-${serial++}`); mkdirSync(dir); for (const f of ["verify.mjs", "build.mjs", "deploy.mjs", "emulator.mjs"]) cpSync(join(HERE, f), join(dir, f));
   let src = readFileSync(join(dir, file), "utf8");
   for (let i = 0; i < pairs.length; i += 2) { if (src.split(pairs[i]).length !== 2) throw new Error(`外す条件が1件でない: ${pairs[i].slice(0, 60)}`); src = src.replace(pairs[i], () => pairs[i + 1]); }
   writeFileSync(join(dir, file), src); return import(pathToFileURL(join(dir, file)).href);
@@ -312,12 +334,12 @@ async function main() {
       for (const t of [{ projectId: "abcdef" }, { projectId: "abcdef", siteId: "ABC" }, { projectId: "abcdef", siteId: "abcdef", x: 1 }]) { try { verify.checkTarget(t); noTarget.push(`断らない: ${JSON.stringify(t)}`); } catch { /* 止まる */ } }
       say("配信先の指定（G1）", noTarget);
       const w = await prepare(root);
-      say("生成と出力の検査（G2・G3・G5）", await buildTests(verify, w, root)); say("候補の出力の受け取り（G2）", candidateTests(builder, w, root)); say("応答の読み取りと公開後の検査（G2・G4・G5）", await liveTests(verify, w)); say("送信（G1・G2・G7。偽の CLI）", await deployTests(deployer, verify, w, root));
+      say("生成と出力の検査（G2・G3・G5）", await buildTests(verify, w, root)); say("候補の出力の受け取り（G2）", candidateTests(builder, w, root)); say("応答の読み取りと公開後の検査（G2・G4・G5）", await liveTests(verify, w)); say("候補の試験では CLI を起動しない（§9。偽の CLI）", await sceneTests(emulator, root)); say("送信（G1・G2・G7。偽の CLI）", await deployTests(deployer, verify, w, root));
     } else {
       const [i, n] = (process.argv[at + 1] ?? "").split("/").map(Number); if (!(n >= 1 && i >= 1 && i <= n)) throw new Error("--cut は 1/3 の形で渡す");
       const w = await prepare(root), jobs = [
         ...VERIFY_CUTS.map(([name, a, b]) => [name, async () => pureTests(await cut(root, "verify.mjs", a, b)).fails]), ...Object.entries(SWAPS).map(([name, f]) => [name, async () => pureTests(f(verify)).fails]),
-        ...LIVE_CUTS.map(([name, a, b]) => [name, async () => liveTests(await cut(root, "verify.mjs", a, b), w)]), ...CANDIDATE_CUTS.map(([name, a, b]) => [name, async () => candidateTests(await cut(root, "build.mjs", a, b), w, root)]), ...DEPLOY_CUTS.map(([name, ...x]) => [name, async () => deployTests(await cut(root, "deploy.mjs", ...x), verify, w, root)]),
+        ...LIVE_CUTS.map(([name, a, b]) => [name, async () => liveTests(await cut(root, "verify.mjs", a, b), w)]), ...CANDIDATE_CUTS.map(([name, a, b]) => [name, async () => candidateTests(await cut(root, "build.mjs", a, b), w, root)]), ...SCENE_CUTS.map(([name, a, b]) => [name, async () => sceneTests(await cut(root, "emulator.mjs", a, b), root)]), ...DEPLOY_CUTS.map(([name, ...x]) => [name, async () => deployTests(await cut(root, "deploy.mjs", ...x), verify, w, root)]),
       ], mine = jobs.filter((_, k) => k % n === i - 1), alive = [];
       for (const [name, f] of mine) if (!(await f()).length) alive.push(`外しても落ちない: ${name}`);
       say(`条件を1つずつ外すと落ちる（${i}/${n}）`, alive, `  ${mine.length}通り（全部で ${jobs.length}）`);

@@ -68,7 +68,8 @@ export async function build({ sha, out, target, repo = REPO }) {
   if (parent === top || parent.startsWith(top + sep)) throw new Error("出力先がリポジトリの中");
   const tmp = mkdtempSync(join(tmpdir(), "trial-build-"));
   try {
-    execFileSync("tar", ["-xf", "-", "-C", tmp], { input: execFileSync("git", ["-C", repo, "archive", "--format=tar", sha, "proto"], { maxBuffer: 1 << 28 }) });
+    // いったんファイルに書く。標準入力で渡すと、tar が終端を読んで先に閉じたときに EPIPE で落ちることがある
+    const tar = join(tmp, "src.tar"); execFileSync("git", ["-C", repo, "archive", "--format=tar", "-o", tar, sha, "proto"]); execFileSync("tar", ["-xf", tar, "-C", tmp]); rmSync(tar);
     const P = join(tmp, "proto"), read = (f) => readFileSync(join(P, f), "utf8");
     writeFileSync(join(P, "src/web/main.ts"), patchMain(read("src/web/main.ts"), sha));
     // 照合のあとにだけゲームを読み込む入口。1つのファイルに束ねる
