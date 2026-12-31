@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ICONS, SHA, TITLE, checkOutput, configOf, hostOf, isMain, readArgs, readTarget, sha256 } from "./verify.mjs";
+import { ICONS, SHA, TITLE, checkOutput, configOf, hostOf, isMain, readArgs, readTarget, sha256, targetText } from "./verify.mjs";
 
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 export const BRANCH = "redesign/stage-2";
@@ -90,12 +90,22 @@ export async function build({ sha, out, target, repo = REPO }) {
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
+/** 作ってある出力が、承認に出すもの（SHA・6点・設定・配信先）と同じことを確かめる。作り直さない。違えば止まる。 */
+export function checkCandidate({ out, sha, files, config, target, targetLine, repo = REPO }) {
+  if (targetLine !== targetText(target)) throw new Error("配信先が、承認したものと違う");
+  const c = checkOutput(resolve(out), { target, sha, icons: iconsAt(repo, sha) });
+  if (c.bad.length) throw new Error(`出力の検査に通らない:\n${c.bad.join("\n")}`);
+  if (c.print !== files) throw new Error("6点が、承認したものと違う");
+  if (c.config !== config) throw new Error("設定が、承認したものと違う");
+  return c;
+}
+
 async function main(argv) {
   const a = readArgs(argv, ["sha", "out"]), target = readTarget();
   checkSource(a.sha);
   const c = await build({ sha: a.sha, out: a.out, target });
   console.log(`配信先: ${hostOf(target)}（プロジェクト ${target.projectId}）\n対象: ${a.sha}\nNode: ${process.version}`);
   for (const [f, h] of Object.entries(c.files)) console.log(`  ${h}  ${f}`);
-  console.log(`6点の指紋（--files）: ${c.print}\n設定のハッシュ（--config）: ${c.config}`);
+  console.log(`配信先の指定（--target）: ${targetText(target)}\n6点の指紋（--files）: ${c.print}\n設定のハッシュ（--config）: ${c.config}`);
 }
 if (isMain(import.meta.url)) main(process.argv.slice(2)).catch((e) => { console.error(`止めた: ${e.message}`); process.exitCode = 2; });

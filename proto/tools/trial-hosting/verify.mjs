@@ -4,7 +4,7 @@
 //     [{ "id": "リリースID", "kind": "deploy|rollback|disable", "message": "trial <完全なSHA>", "sha": "差し戻しで、元の配信の行から読んだ SHA（任意）" }]
 //   実行（読み取りだけ）:
 //     node verify.mjs state  --history h.json [--last-approved リリースID|none] [--app app.<ハッシュ>.js]   いまの状態。--last-approved を付けると承認前の照合も行う
-//     node verify.mjs result --history h.json --approved "状態" --sha SHA --files 指紋 --app app.<ハッシュ>.js --had-conflict yes|no   送信の結果
+//     node verify.mjs result --history h.json --approved "状態" --sha SHA --files 指紋 --had-conflict yes|no   送信の結果
 //     node verify.mjs live   --out 出力                              公開後の検査（G2・G4・G5 のうち、応答で見られるもの）
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
@@ -31,12 +31,16 @@ export function checkTarget(t) {
   if (!t || !sameJson(Object.keys(t).sort(), ["projectId", "siteId"]) || !id.test(t.projectId) || !id.test(t.siteId)) throw new Error("target.json の形が違う（projectId と siteId だけ）");
   return { projectId: t.projectId, siteId: t.siteId };
 }
+/** 承認のときに示す、配信先の1行。プロジェクトとサイトを両方とも見せて、両方とも比べる。 */
+export const targetText = (t) => `${t.projectId}/${t.siteId}`;
 export const hostOf = (t) => `${t.siteId}.web.app`;
 export const configOf = (t) => ({ hosting: { site: t.siteId, public: "public", headers: [{ source: "**", headers: [{ key: "Cache-Control", value: "no-store" }, { key: "X-Robots-Tag", value: "noindex, nofollow" }] }] } });
 
 // ---------- 6点 ----------
-/** 6点の指紋。名前とハッシュの一覧から作る。 */
-export const filesPrint = (files) => sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))));
+/** 6点の指紋＝FIXED の順のハッシュ5つと、本体のハッシュを「.」でつないだもの。一部しか読めないときも、1つずつ比べられる。 */
+export const filesPrint = (files, app) => [...FIXED.map((f) => files[f] ?? "-"), files[app] ?? "-"].join(".");
+export const PRINT = /^[0-9a-f]{64}(\.[0-9a-f]{64}){5}$/;
+export const appOf = (print) => `app.${print.split(".")[5]}.js`;
 /** 本体に埋めた完全な SHA。版の表示（…-trial.<先頭12桁>）と、同じ先頭を持つ40桁が、それぞれ1種類だけのときに読めたとする。 */
 export function shaInApp(js) {
   const heads = new Set([...js.matchAll(/\d+\.\d+\.\d+-trial\.([0-9a-f]{12})(?![0-9a-f])/g)].map((m) => m[1]));
@@ -80,7 +84,7 @@ export function checkOutput(dir, { target, sha, icons }) {
   need(man.start_url === "/" && man.scope === "/", "manifest の start_url・scope がルートでない");
   let config = null;
   try { const raw = readFileSync(join(dir, "firebase.json")); config = sha256(raw); need(sameJson(JSON.parse(raw), configOf(target)), "firebase.json が決めた形と違う"); } catch { need(false, "firebase.json が読めない"); }
-  return { bad, files, print: filesPrint(files), config, app };
+  return { bad, files, print: filesPrint(files, app), config, app };
 }
 
 // ---------- 公開履歴（人が写したもの） ----------
@@ -116,32 +120,39 @@ const isGame = {
   png: (b) => b.subarray(0, 4).equals(PNG),
   app: (b) => shaInApp(b.toString("utf8")) !== null,
 };
-/** 正規URLの応答をまとめる。null＝読めない／{kind:"none"}＝6点が1つも配られない／{kind:"game", …}＝何か配られている。
- *  sound＝6点がそろい、本体の名前と中身のハッシュが同じで、埋めた SHA が読める。knownApps＝HTML から分からなくても見に行く本体の名前（候補など）。 */
+/** 正規URLの応答をまとめる。1つずつ、ハッシュ／"-"（ゲームとして配られていない）／null（読めない）で残す。「/」と「/index.html」は別々に見る。
+ *  kind: "unread"＝読めないものがある／"none"＝何も配られていない／"game"＝何か配られている。
+ *  sound＝6点がそろい、2つの入口が同じ中身で、本体の名前と中身のハッシュが同じで、埋めた SHA が読める。knownApps＝HTML から分からなくても見に行く本体の名前（候補と、承認のときの版）。 */
 export async function observe(target, { fetcher = fetch, knownApps = [] } = {}) {
-  const base = `https://${hostOf(target)}/`, files = {}, bodies = {};
-  for (const f of FIXED) {
-    const r = await get(fetcher, f === "index.html" ? base : base + f); if (!r) return null;
-    if ((isGame[f] ?? isGame.png)(r.body)) { bodies[f] = r.body; files[f] = sha256(r.body); }
-  }
-  const named = [...new Set((bodies["index.html"]?.toString("utf8") ?? "").match(/app\.[0-9a-f]{64}\.js/g) ?? [])];
-  let app = null;
-  for (const f of new Set([...named, ...knownApps])) {
-    const r = await get(fetcher, base + f); if (!r) return null;
-    if (!isGame.app(r.body) && sha256(r.body) !== APP_NAME.exec(f)?.[1]) continue;
-    files[f] = sha256(r.body); bodies[f] = r.body;
-    if (named.length === 1 && f === named[0]) app = f;
-  }
-  if (!Object.keys(files).length) return { kind: "none" };
-  const sha = app ? shaInApp(bodies[app].toString("utf8")) : null;
-  const sound = FIXED.every((f) => files[f]) && Object.keys(files).length === 6 && app !== null && files[app] === APP_NAME.exec(app)[1] && sha !== null;
-  return { kind: "game", sound, sha, print: filesPrint(files) };
+  const base = `https://${hostOf(target)}/`, files = {}, apps = {}, html = {}, js = {};
+  await Promise.all(["/", ...FIXED].map(async (f) => {
+    const r = await get(fetcher, f === "/" ? base : base + f), name = f === "/" ? "index.html" : f;
+    files[f] = !r ? null : (isGame[name] ?? isGame.png)(r.body) ? sha256(r.body) : "-";
+    if (r && name === "index.html") html[f] = r.body.toString("utf8");
+  }));
+  const named = [...new Set(Object.values(html).flatMap((s) => s.match(/app\.[0-9a-f]{64}\.js/g) ?? []))];
+  await Promise.all([...new Set([...named, ...knownApps])].map(async (f) => {
+    const r = await get(fetcher, base + f), h = APP_NAME.exec(f)[1];
+    apps[h] = !r ? null : isGame.app(r.body) || sha256(r.body) === h ? sha256(r.body) : "-";
+    if (r) js[h] = r.body.toString("utf8");
+  }));
+  const all = [...Object.values(files), ...Object.values(apps)], seen = { files, apps };
+  if (all.includes(null)) return { kind: "unread", ...seen };
+  if (all.every((v) => v === "-")) return { kind: "none", ...seen };
+  const app = named.length === 1 ? APP_NAME.exec(named[0])[1] : null, sha = app && apps[app] === app ? shaInApp(js[app]) : null;
+  const sound = Object.values(files).every((v) => v !== "-") && files["/"] === files["index.html"] && sha !== null && Object.values(apps).filter((v) => v !== "-").length === 1;
+  return { kind: "game", sound, sha, print: [...FIXED.map((f) => files[f]), app ? apps[app] : "-"].join("."), ...seen };
+}
+/** 読めた分だけで、応答が want（6点の指紋。null＝何も配られていない）と違うと言えるか。読めないものは、違う証拠にも同じ証拠にもしない。 */
+export function differs(resp, want) {
+  const w = want?.split("."), app = w?.[5], at = (f) => (w ? w[FIXED.indexOf(f === "/" ? "index.html" : f)] : "-");
+  return Object.entries(resp.files).some(([f, v]) => v !== null && v !== at(f)) || Object.entries(resp.apps).some(([h, v]) => v !== null && v !== (h === app ? app : "-"));
 }
 
 // ---------- いまの状態（§2）。承認の内容も、送信の前か後かも見ない ----------
 export const UNDECIDED = { kind: "決まらない" };
 export function currentState(history, resp) {
-  if (!history || !resp) return UNDECIDED;
+  if (!history || resp.kind === "unread") return UNDECIDED;
   const head = history[0];
   if (!head) return resp.kind === "none" ? { kind: "未公開" } : UNDECIDED;
   if (head.kind === "disable") return resp.kind === "none" ? { kind: "停止中", id: head.id } : UNDECIDED;
@@ -155,7 +166,7 @@ export function parseState(text) {
   if (!rest.length) {
     if (kind === "未公開" && n === 1) return { kind };
     if (kind === "停止中" && n === 2 && id) return { kind, id };
-    if (kind === "公開中" && id && SHA.test(sha) && /^[0-9a-f]{64}$/.test(print)) return { kind, id, sha, print };
+    if (kind === "公開中" && id && SHA.test(sha) && PRINT.test(print ?? "")) return { kind, id, sha, print };
   }
   throw new Error("承認のときの状態の書き方が違う");
 }
@@ -172,14 +183,17 @@ export const beforeSend = (state, approved) => state.kind !== "決まらない" 
 export function sendResult({ history, resp, approved, candidate, hadConflict = false }) {
   const headAt = !history ? -1 : approved.kind === "未公開" ? history.length : history.findIndex((r) => r.id === approved.id);
   const fresh = !history ? null : headAt < 0 ? history : history.slice(0, headAt);
-  const isCandidate = resp?.kind === "game" && resp.sound && resp.sha === candidate.sha && resp.print === candidate.print;
-  const isBefore = resp && (approved.kind === "公開中" ? resp.kind === "game" && resp.sound && resp.sha === approved.sha && resp.print === approved.print : resp.kind === "none");
+  const before = approved.kind === "公開中" ? approved.print : null;
+  const isCandidate = resp.kind === "game" && resp.sound && resp.sha === candidate.sha && resp.print === candidate.print;
+  const isBefore = before ? resp.kind === "game" && resp.sound && resp.sha === approved.sha && resp.print === before : resp.kind === "none";
+  // 一部しか読めないときは、読めた分だけで、候補とも承認のときの状態とも違うと言えるかを見る
+  const isOther = resp.kind === "unread" ? differs(resp, candidate.print) && differs(resp, before) : !isCandidate && !isBefore;
   // 1. 矛盾
   if (hadConflict) return "矛盾";
   if (fresh && fresh.length >= 2) return "矛盾";
   if (fresh && fresh.length === 1 && (fresh[0].kind !== "deploy" || fresh[0].sha !== candidate.sha)) return "矛盾";
   if (history && headAt < 0) return "矛盾";
-  if (resp && !isCandidate && !isBefore) return "矛盾";
+  if (isOther) return "矛盾";
   // 2. 反映
   const now = currentState(history, resp);
   if (fresh?.length === 1 && now.kind === "公開中" && now.id === fresh[0].id && now.sha === candidate.sha && isCandidate) return "反映";
@@ -236,9 +250,10 @@ async function main([cmd, ...argv]) {
     console.log(`承認前の照合: ${ok ? "通った" : "異常（設計書 §5。何もせず報告する）"}`); return ok ? 0 : 3;
   }
   if (cmd === "result") {
-    const a = readArgs(argv, ["history", "approved", "sha", "files", "app", "had-conflict"]);
-    if (!SHA.test(a.sha) || !["yes", "no"].includes(a["had-conflict"])) throw new Error("引数の書き方が違う");
-    const r = sendResult({ history: loadHistory(a.history), resp: await observe(target, { knownApps: [a.app] }), approved: parseState(a.approved), candidate: { sha: a.sha, print: a.files }, hadConflict: a["had-conflict"] === "yes" });
+    const a = readArgs(argv, ["history", "approved", "sha", "files", "had-conflict"]);
+    if (!SHA.test(a.sha) || !PRINT.test(a.files) || !["yes", "no"].includes(a["had-conflict"])) throw new Error("引数の書き方が違う");
+    const approved = parseState(a.approved), knownApps = [a.files, approved.print].filter(Boolean).map(appOf);
+    const r = sendResult({ history: loadHistory(a.history), resp: await observe(target, { knownApps }), approved, candidate: { sha: a.sha, print: a.files }, hadConflict: a["had-conflict"] === "yes" });
     console.log(`送信の結果: ${r}${r === "反映" ? "" : "（異常。設計書 §5。再送しない。見た時刻と中身を作業記録に書く）"}`); return r === "反映" ? 0 : 3;
   }
   if (cmd === "live") {

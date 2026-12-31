@@ -1,14 +1,14 @@
 // 試験版の配信：送信直前の照合と、1回だけの送信（正本＝docs/trial-hosting-design.md §4 の手順3・4）。
 //   結果の照合はしない（verify.mjs result で、別に行う）。再送・差し戻し・停止・プロジェクトの作成は、この道具ではできない。
 //   ユーザーの承認のあとに、1回の承認につき1回だけ動かす:
-//     node tools/trial-hosting/deploy.mjs --sha SHA --out 出力 --files 6点の指紋 --config 設定のハッシュ --approved "承認のときの状態" --history h.json --account 承認アカウント --previous none|reflected|closed
+//     node tools/trial-hosting/deploy.mjs --sha SHA --out 出力 --files 6点の指紋 --config 設定のハッシュ --target プロジェクト/サイト --approved "承認のときの状態" --history h.json --account 承認アカウント --previous none|reflected|closed
 //   --previous＝前の送信がどうなったか（人が作業記録で確かめて答える）。none＝まだ送信していない／reflected＝「反映」と決まった／closed＝異常が終わったとユーザーが決めた。ほかの答えでは送らない。
 //   終わり方: 2・3＝CLI を起動する前に止めた（何も送っていない。3 は異常＝設計書 §5）／0・4＝CLI を起動した（結果は決まっていない）
 import { spawn } from "node:child_process";
 import { accessSync, constants, readFileSync, realpathSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { REPO, checkSource, iconsAt } from "./build.mjs";
-import { beforeSend, checkOutput, currentState, hostOf, isMain, loadHistory, observe, parseState, readArgs, readTarget, stateText } from "./verify.mjs";
+import { REPO, checkCandidate, checkSource } from "./build.mjs";
+import { PRINT, SHA, appOf, beforeSend, currentState, hostOf, isMain, loadHistory, observe, parseState, readArgs, readTarget, stateText } from "./verify.mjs";
 
 /** 認証や接続先を変えうる環境変数。1つでもあれば止まる。値は出さない。 */
 export const authVars = (env) => Object.keys(env).filter((k) => /^(FIREBASE|GOOGLE|GCLOUD|GCP|CLOUDSDK)_/i.test(k)).sort();
@@ -44,21 +44,20 @@ export async function deploy(argv, { target: givenTarget, env = process.env, rep
   let run;
   try {
     // ---- ここから CLI の起動まで、読むだけ ----
-    const a = readArgs(argv, ["sha", "out", "files", "config", "approved", "history", "account", "previous"]);
+    const a = readArgs(argv, ["sha", "out", "files", "config", "target", "approved", "history", "account", "previous"]);
     if (!["none", "reflected", "closed"].includes(a.previous)) throw new Stop("前の送信が終わっていない", true);
     const vars = authVars(env); if (vars.length) throw new Stop(`認証か接続先の環境変数がある: ${vars.join(" ")}`);
     if (!/^[^\s@-][^\s@]*@[^\s@]+$/.test(a.account)) throw new Stop("アカウントの書き方が違う");
     const target = givenTarget ?? readTarget(), out = resolve(a.out);
-    checkSource(a.sha, { repo, ...(tip ? { tip } : {}) });
-    const c = checkOutput(out, { target, sha: a.sha, icons: iconsAt(repo, a.sha) });
-    if (c.bad.length) throw new Stop(`出力の検査に通らない:\n${c.bad.join("\n")}`);
-    if (c.print !== a.files) throw new Stop("6点が、承認したものと違う");
-    if (c.config !== a.config) throw new Stop("設定が、承認したものと違う");
+    if (!SHA.test(a.sha) || !PRINT.test(a.files)) throw new Stop("SHA か6点の指紋の書き方が違う");
     const found = cli ?? findCli(env);
     if (!loggedIn(a.account, env)) throw new Stop("承認アカウントでログインしていない");
-    const approved = parseState(a.approved);
-    const now = currentState(loadHistory(a.history), await observe(target, { knownApps: [c.app], ...(fetcher ? { fetcher } : {}) }));
+    const approved = parseState(a.approved), knownApps = [a.files, approved.print].filter(Boolean).map(appOf);
+    const now = currentState(loadHistory(a.history), await observe(target, { knownApps, ...(fetcher ? { fetcher } : {}) }));
     if (!beforeSend(now, approved)) throw new Stop(`送信直前の照合に通らない\n  承認のとき: ${stateText(approved)}\n  いま:       ${stateText(now)}`, true);
+    // 応答を待つ間に変わっていないよう、手元のものは最後に、待たずに続けて見る。このあと CLI の起動まで、何も待たない
+    checkSource(a.sha, { repo, ...(tip ? { tip } : {}) });
+    checkCandidate({ out, sha: a.sha, files: a.files, config: a.config, target, targetLine: a.target, repo });
     say(`配信先: ${hostOf(target)}（プロジェクト ${target.projectId}）\n対象: ${a.sha}\nNode ${process.version}・firebase-tools ${found.version}\n送信を1回だけ行う。`);
     run = { script: found.script, args: commandOf(target, a.account, a.sha), cwd: out, env: childEnv(env) };
   } catch (e) {

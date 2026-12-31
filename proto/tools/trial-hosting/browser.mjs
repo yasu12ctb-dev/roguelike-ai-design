@@ -1,25 +1,33 @@
 // 試験版の配信の試験：ブラウザで見る分（正本＝docs/trial-hosting-design.md §9 の G1・G3〜G6②）。外へは何も送らない。
 //   正規URLへのリクエストを、手元の出力へ差し替えて開く。配布物には何も足さない。記録は、試験の側から記憶域へ入れる。
 //   実行: cd proto && npm ci && PW_CHROMIUM="..." node --experimental-strip-types tools/trial-hosting/browser.mjs [--only 文字列]
+//     候補の出力を試すとき（§9 の G6②「配信する6点」。作り直さず、その6点をそのまま開く。違うものなら、始める前に止まる）:
+//       … browser.mjs --candidate 出力 --sha SHA --files 6点の指紋 --config 設定のハッシュ --target プロジェクト/サイト
+//     付けなければ、架空の配信先で作った見本で試す。
 //   playwright は package.json に入れない（ほかの e2e と同じ）。「エミュレータ」の場面は、入っている firebase を、空の HOME と架空のプロジェクトで動かす。
 import { spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { genFloor } from "../../src/dungeon.ts";
 import { maxHp } from "../../src/progression.ts";
 import { KEYS, decodeDive, encodeDive, encodeWorld, openWorld } from "../../src/save-format.ts";
 import { createCharacter, newWorld } from "../../src/world.ts";
-import { REPO } from "./build.mjs";
+import { REPO, checkCandidate, checkSource } from "./build.mjs";
 import { childEnv, findCli } from "./deploy.mjs";
-import { TARGET, prepare, serve } from "./test.mjs";
-import { checkLive, hostOf } from "./verify.mjs";
+import { TARGET as SAMPLE, prepare, serve } from "./test.mjs";
+import { checkLive, hostOf, readArgs, readTarget } from "./verify.mjs";
 
 const { chromium } = await import("playwright");
+const argv = process.argv.slice(2), onlyAt = argv.indexOf("--only"), only = onlyAt < 0 ? "" : argv.splice(onlyAt, 2)[1] ?? "";
+const given = argv.length ? readArgs(argv, ["candidate", "sha", "files", "config", "target"]) : null, TARGET = given ? readTarget() : SAMPLE;
+if (given) checkSource(given.sha); // 試験の道具も、候補と同じコミットのもの
+const candidate = given && { sha: given.sha, out: resolve(given.candidate), c: checkCandidate({ out: given.candidate, sha: given.sha, files: given.files, config: given.config, target: TARGET, targetLine: given.target }) };
 const HOME_URL = `https://${hostOf(TARGET)}/`, OTHER_URL = `https://${TARGET.siteId}.firebaseapp.com/`, OLD_URL = "https://old-public.example/";
-const root = mkdtempSync(join(tmpdir(), "trial-browser-")), w = await prepare(root);
+const root = mkdtempSync(join(tmpdir(), "trial-browser-")), w = await prepare(root, TARGET, candidate);
+console.log(`試すもの: ${candidate ? `候補の出力 ${candidate.out}` : "見本"}（${w.a}）\n6点の指紋: ${w.cA.print}`);
 const browser = await chromium.launch({ headless: true, ...(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {}) });
 const esbuild = createRequire(join(REPO, "proto/package.json"))("esbuild");
 /** 画面の操作は、容量確認の道具（capacity/game.ts）のものを使う。枠の代わりに、開いているページそのものを渡す。 */
@@ -66,9 +74,10 @@ const jobs = {
   "G3 表示": async () => {
     for (const width of [320, 375, 390]) {
       const d = await device(width), p = await d.play(board("アルヴィン", 12, 1240));
-      const look = () => p.evaluate(() => { const q = (s) => document.querySelector(s), n = q("#stName"), top = q("#stTop"); return { text: top.textContent.replace(/\s+/g, ""), name: Math.round(n.getBoundingClientRect().width), whole: n.scrollWidth <= n.clientWidth, over: Math.max(top.scrollWidth - top.clientWidth, document.documentElement.scrollWidth - innerWidth), right: Math.round(q("#stVer").getBoundingClientRect().right) }; });
-      const good = (v) => v.name >= 40 && (width < 375 || v.whole) && v.over <= 0 && v.right <= width, v = await look();
-      ok(`G3 ${width}px: 上部の表示が収まり、名前が読める`, good(v) && ["アルヴィン", "12", "10", "1240", `試験${w.a.slice(0, 7)}`].every((x) => v.text.includes(x)), JSON.stringify(v));
+      const look = () => p.evaluate(() => { const q = (s) => document.querySelector(s), n = q("#stName"), top = q("#stTop"); return { shown: ["#stName", "#stLv", "#stDepth", "#stGold", "#stVer"].map((s) => q(s).textContent.replace(/\s+/g, "")).join("｜"), name: Math.round(n.getBoundingClientRect().width), whole: n.scrollWidth <= n.clientWidth, over: Math.max(top.scrollWidth - top.clientWidth, document.documentElement.scrollWidth - innerWidth), right: Math.round(q("#stVer").getBoundingClientRect().right) }; });
+      const good = (v) => v.name >= 40 && (width < 375 || v.whole) && v.over <= 0 && v.right <= width, v = await look(), want = `アルヴィン｜12｜10｜◇1240｜試験${w.a.slice(0, 7)}`;
+      ok(`G3 ${width}px: 上部の表示が収まり、名前が読める`, good(v) && v.shown === want, JSON.stringify(v));
+      for (const s of ["#stLv", "#stDepth", "#stGold"]) { const was = await p.evaluate((s) => { const e = document.querySelector(s), t = e.textContent; e.textContent = ""; return t; }, s); ok(`G3 ${width}px: ${s} が消えたら検出する`, (await look()).shown !== want); await p.evaluate(([s, t]) => { document.querySelector(s).textContent = t; }, [s, was]); }
       await p.evaluate((x) => { document.querySelector("#stVer").textContent = x; }, `v0.176.0-trial.${w.a.slice(0, 12)}`); ok(`G3 ${width}px: 旧い長い版表示なら検出する`, !good(await look()));
       await p.close(); const t = await d.open(); await d.title(t);
       const fits = (sel) => t.evaluate((s) => { const e = document.querySelector(s), r = e.getBoundingClientRect(); return { text: e.textContent, fits: r.left >= 0 && r.right <= innerWidth && e.scrollWidth <= e.clientWidth && document.documentElement.scrollWidth <= innerWidth }; }, sel);
@@ -126,7 +135,6 @@ const jobs = {
     } finally { if (run.exitCode === null) { run.kill("SIGINT"); await Promise.race([new Promise((r) => run.once("close", r)), new Promise((r) => setTimeout(r, 8000))]); if (run.exitCode === null) run.kill("SIGKILL"); } }
   },
 };
-const at = process.argv.indexOf("--only"), only = at < 0 ? "" : process.argv[at + 1];
 try {
   // 場面ごとに別の端末なので、並べて走らせる
   await Promise.all(Object.entries(jobs).filter(([n]) => n.includes(only)).map(([n, f]) => f().catch((e) => ok(`${n}: 途中で止まった`, false, e.message.split("\n")[0]))));

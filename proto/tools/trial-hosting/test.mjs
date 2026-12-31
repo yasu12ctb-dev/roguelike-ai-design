@@ -36,8 +36,14 @@ export const serve = (dir, edit = (f, r) => r) => async (url) => {
 };
 
 // ---------- 判定の関数だけの試験。V＝調べる verify.mjs（写しも渡せる）。落ちた項目の名前を返す ----------
-const hex = (c, n) => c.repeat(n), A = hex("a", 40), B = hex("b", 40), C = hex("c", 40), PA = hex("1", 64), PB = hex("2", 64), PX = hex("3", 64);
-const game = (sha, print, sound = true) => ({ kind: "game", sound, sha, print }), none = { kind: "none" };
+const hex = (c, n) => c.repeat(n), A = hex("a", 40), B = hex("b", 40), C = hex("c", 40), six = (c, icon = c) => [icon, c, c, c, c, c].map((x) => hex(x, 64)).join("."), PA = six("1"), PB = six("2"), PX = six("2", "3"); // PX＝候補と、アイコン1つだけ違う
+/** 指紋どおりに配られている応答。gone＝404 にする項目、lost＝読めない項目。 */
+const parts = (print, gone = [], lost = []) => {
+  const h = print?.split("."), names = ["icon-180.png", "icon-192.png", "icon.png", "index.html", "manifest.webmanifest"], val = (f, v) => (lost.includes(f) ? null : gone.includes(f) ? "-" : v);
+  return { files: Object.fromEntries(["/", ...names].map((f) => [f, val(f, h ? h[names.indexOf(f === "/" ? "index.html" : f)] : "-")])), apps: Object.fromEntries([hex("1", 64), hex("2", 64)].map((a) => [a, val("app", h?.[5] === a ? a : "-")])) };
+};
+const ALL = ["/", "icon-180.png", "icon-192.png", "icon.png", "index.html", "manifest.webmanifest", "app"], but = (...f) => ALL.filter((x) => !f.includes(x));
+const game = (sha, print, sound = true) => ({ kind: "game", sound, sha, print, ...parts(print) }), none = { kind: "none", ...parts(null) }, unread = (print, gone, lost) => ({ kind: "unread", ...parts(print, gone, lost) }), dark = unread(null, [], ALL);
 const D = (id, sha) => ({ id, kind: "deploy", message: `trial ${sha}` });
 export function pureTests(V) {
   const fails = [], ok = (n, c) => { if (!c) fails.push(n); }, eq = (n, got, want) => ok(`${n}: ${got}（期待 ${want}）`, got === want), H = (rows) => V.readHistory(rows);
@@ -45,7 +51,7 @@ export function pureTests(V) {
 
   // いまの状態：履歴5 × 応答5。期待値は、答えが決まる組だけを書き出したもの。ほかは全部「決まらない」
   const hists = { 空: [], 停止: [{ id: "R9", kind: "disable" }, D("R1", B)], 配信: [D("R1", B)], 差し戻し: [{ id: "R3", kind: "rollback", sha: B }, D("R2", A), D("R1", B)], 読めない: "壊れた写し" };
-  const resps = { なし: none, 候補: game(B, PB), 前の版: game(A, PA), 違い: game(B, PX, false), 通信失敗: null };
+  const resps = { なし: none, 候補: game(B, PB), 前の版: game(A, PA), 違い: game(B, PX, false), 通信失敗: dark };
   const want = { "空/なし": "未公開", "停止/なし": "停止中:R9", "配信/候補": `公開中:R1:${B}:${PB}`, "差し戻し/候補": `公開中:R3:${B}:${PB}` };
   for (const [h, rows] of Object.entries(hists)) for (const [r, resp] of Object.entries(resps)) each(() => eq(`いまの状態 ${h}/${r}`, V.stateText(V.currentState(H(rows), resp)), want[`${h}/${r}`] ?? "決まらない"));
   ok("履歴: 空と読めないを区別", H([])?.length === 0 && H(null) === null && H(undefined) === null);
@@ -69,21 +75,23 @@ export function pureTests(V) {
   ok("送信直前: 決まらない同士を同じとしない", !V.beforeSend(V.UNDECIDED, V.UNDECIDED));
   ok("送信直前: リリースIDだけ違う・中身だけ違う", !V.beforeSend({ ...liveA, id: "R0" }, liveA) && !V.beforeSend({ ...liveA, print: PX }, liveA));
 
-  // 送信の結果：承認4 × 先頭の有無2 × 新しい行8 × 応答5 ＝ 320。期待値は設計書の表を、番号の順に別の書き方で起こしたもの
+  // 送信の結果：承認4 × 先頭の有無2 × 新しい行8 × 応答9（設計書の5つと、一部だけ読めた4つ）＝ 576。期待値は設計書の表を、番号の順に別の書き方で起こしたもの
   const olds = { 未公開: [], 停止中: [{ id: "R1", kind: "disable" }, D("R0", A)], 前の版: [D("R1", A)], 同じSHA: [D("R1", B)] };
   const approvals = { 未公開: pub, 停止中: { kind: "停止中", id: "R1" }, 前の版: liveA, 同じSHA: { kind: "公開中", id: "R1", sha: B, print: PB } };
   const fresh = { 読めない: null, "0件": [], 候補の配信: [D("N1", B)], 候補へ差し戻し: [{ id: "N1", kind: "rollback", sha: B }], 停止: [{ id: "N1", kind: "disable" }], 別SHA: [D("N1", C)], SHAなし: [{ id: "N1", kind: "deploy", message: "" }], "2件": [D("N2", B), D("N1", B)] };
-  const answers = { 読めない: null, なし: none, 前の版: game(A, PA), 候補: game(B, PB), 違い: game(B, PX) }; // 違い＝SHA は候補のまま、6点のどれかが1バイト違う
+  const answers = { 読めない: dark, "404が1つ・ほかは読めない": unread(null, [], but("icon-180.png")), "前の版が1つ・ほかは読めない": unread(PA, [], but("icon.png")), "候補が1つ・ほかは読めない": unread(PB, [], but("icon.png")), "前の版と候補が1つずつ・ほかは読めない": (() => { const u = unread(PA, [], but("icon.png")); u.files["index.html"] = hex("2", 64); return u; })(), なし: none, 前の版: game(A, PA), 候補: game(B, PB), 違い: game(B, PX) }; // 違い＝SHA は候補のまま、6点のどれかが1バイト違う
   const before = { 未公開: "なし", 停止中: "なし", 前の版: "前の版", 同じSHA: "候補" };
+  // 応答ごとに、「何と食い違わないか」を書き出したもの。候補とも承認のときの状態とも食い違えば④
+  const fits = { 読めない: ["なし", "前の版", "候補"], "404が1つ・ほかは読めない": ["なし"], "前の版が1つ・ほかは読めない": ["前の版"], "候補が1つ・ほかは読めない": ["候補"], "前の版と候補が1つずつ・ほかは読めない": [], なし: ["なし"], 前の版: ["前の版"], 候補: ["候補"], 違い: [] };
   const tally = {}; let lost = 0;
   for (const p of Object.keys(olds)) for (const top of [true, false]) for (const n of Object.keys(fresh)) for (const r of Object.keys(answers)) each(() => {
     const rows = fresh[n] && [...fresh[n], ...(top ? olds[p] : olds[p].slice(1))];
     const history = H(rows); if (rows && !history) { lost++; return; }
     let w;
-    if (n === "読めない") w = ["読めない", "候補", before[p]].includes(r) ? "未確定" : "矛盾";
+    if (n === "読めない") w = ["候補", before[p]].some((x) => fits[r].includes(x)) ? "未確定" : "矛盾";
     else if (!["0件", "候補の配信"].includes(n)) w = "矛盾"; // ①②
     else if (!top && p !== "未公開") w = "矛盾"; // ③
-    else if (!["読めない", "候補", before[p]].includes(r)) w = "矛盾"; // ④
+    else if (!["候補", before[p]].some((x) => fits[r].includes(x))) w = "矛盾"; // ④
     else w = n === "候補の配信" && r === "候補" ? "反映" : "未確定";
     const input = { history, resp: answers[r], approved: approvals[p], candidate: cand }, got = V.sendResult(input);
     tally[got] = (tally[got] ?? 0) + 1;
@@ -95,6 +103,8 @@ export function pureTests(V) {
   ok("送信の結果: 停止のあとに遅れて確定", V.sendResult({ history: H([D("N2", B), { id: "N1", kind: "disable" }, D("R1", A)]), resp: game(B, PB), approved: liveA, candidate: cand }) === "矛盾");
   ok("送信の結果: 同じ SHA が送信前からあるだけ", V.sendResult({ history: H([D("R1", B)]), resp: game(B, PB), approved: approvals.同じSHA, candidate: cand }) === "未確定");
   ok("送信の結果: 応答は候補だが履歴に無い", V.sendResult({ history: H([D("R1", A)]), resp: game(B, PB), approved: liveA, candidate: cand }) === "未確定");
+  { const x = { history: H([D("R1", A)]), approved: liveA, candidate: cand }, first = V.sendResult({ ...x, resp: unread(PA, ["icon-180.png"], ["icon-192.png"]) });
+    ok("送信の結果: 1つが404で1つが通信断（公開中 A から）→ 矛盾。あとで B がそろっても矛盾", first === "矛盾" && V.sendResult({ ...x, history: H([D("N1", B), D("R1", A)]), resp: game(B, PB), hadConflict: true }) === "矛盾"); }
   ok("送信の結果: そろっていない応答", V.sendResult({ history: H([D("N1", B), D("R1", A)]), resp: game(B, PB, false), approved: liveA, candidate: cand }) === "矛盾");
 
   // 再開
@@ -107,7 +117,7 @@ export function pureTests(V) {
 // ---------- 応答の読み取り・公開後の検査 ----------
 async function liveTests(V, w) {
   const fails = [], ok = (n, c) => { if (!c) fails.push(n); };
-  const kind = async (f, known = []) => { const o = await V.observe(TARGET, { fetcher: f, knownApps: known }); return o === null ? "読めない" : o.kind === "none" ? "なし" : o.sound ? `${o.sha}:${o.print}` : "不完全"; };
+  const kind = async (f, known = []) => { const o = await V.observe(TARGET, { fetcher: f, knownApps: known }); return o.kind === "unread" ? "読めない" : o.kind === "none" ? "なし" : o.sound ? `${o.sha}:${o.print}` : "不完全"; };
   const flip = (name) => (f, r) => { if (f !== name) return r; const b = Buffer.from(r.body); b[b.length - 1] ^= 1; return { ...r, body: b }; };
   ok("応答: A を A と読む", (await kind(serve(w.outA))) === `${w.a}:${w.cA.print}`);
   ok("応答: 何も無い", (await kind(serve(null))) === "なし"); ok("応答: 番号が200でも、中身が6点でなければ「なし」", (await kind(serve(null, (f, r) => ({ ...r, status: 200 })))) === "なし");
@@ -117,6 +127,9 @@ async function liveTests(V, w) {
     ok(`応答: ${f} だけ404`, (await kind(serve(w.outA, (g, r) => (g === f ? { ...r, status: 404, body: "x" } : r)))) === "不完全");
     ok(`応答: ${f} が1バイト違う`, (await kind(serve(w.outA, flip(f)))) !== `${w.a}:${w.cA.print}`);
   }
+  const only = (keep) => async (url) => { const path = new URL(url).pathname; return keep(path) ? serve(w.outA)(url) : new Response("Not Found", { status: 404 }); };
+  ok("応答: / だけ・/index.html だけにゲームが残る", (await kind(only((x) => x === "/"))) === "不完全" && (await kind(only((x) => x === "/index.html"))) === "不完全");
+  ok("応答: / と /index.html の中身が違う", (await kind(async (url) => serve(new URL(url).pathname === "/index.html" ? w.outB : w.outA)(url), [w.cB.app])) === "不完全" && (await kind(async (url) => { const r = await serve(w.outA)(url); return new URL(url).pathname === "/index.html" ? new Response((await r.text()) + " ") : r; })) === "不完全");
   ok("応答: 旧い HTML と新しい配信の交差", (await kind(serve(w.outB, (f, r) => (f === "index.html" ? { ...r, body: readFileSync(join(w.outA, "public/index.html")) } : r)), [w.cB.app])) === "不完全");
   ok("応答: 本体の中身が名前のハッシュと違う", (await kind(serve(w.outA, flip(w.cA.app)))) === "不完全");
   ok("応答: 別の版の本体も一緒に配られている", (await kind(serve(w.outA, (f, r) => (f === w.cB.app ? { ...r, status: 200, body: readFileSync(join(w.outB, "public", f)) } : r)), [w.cB.app])) === "不完全");
@@ -160,6 +173,15 @@ async function buildTests(V, w, root) {
   return fails;
 }
 
+/** 配信する出力そのものを試験へ渡す口（browser.mjs の --candidate も同じ関数を通る）。 */
+function candidateTests(Bd, w, root) {
+  const fails = [], base = { out: w.outA, sha: w.a, files: w.cA.print, config: w.cA.config, target: TARGET, targetLine: verify.targetText(TARGET), repo: w.repo }, passes = (o) => { try { Bd.checkCandidate({ ...base, ...o }); return true; } catch { return false; } };
+  if (!passes({})) fails.push("候補: 同じ出力を断った");
+  const d = join(root, "cand"); cpSync(w.outA, d, { recursive: true }); writeFileSync(join(d, "public/index.html"), readFileSync(join(d, "public/index.html"), "utf8") + " ");
+  for (const [n, o] of Object.entries({ "別の版の出力": { out: w.outB }, "SHA 違い": { sha: w.b }, "6点の指紋違い": { files: w.cB.print }, "設定のハッシュ違い": { config: "x" }, "承認した配信先の違い": { targetLine: `other-project/${TARGET.siteId}` }, "1バイト違い": { out: d }, "サイト違い": { target: { ...TARGET, siteId: "other-site" }, targetLine: `${TARGET.projectId}/other-site` } })) if (passes(o)) fails.push(`候補: 断らない（${n}）`);
+  rmSync(d, { recursive: true }); return fails;
+}
+
 // ---------- 送信 ----------
 async function deployTests(D0, V, w, root) {
   const fails = [], ok = (n, c) => { if (!c) fails.push(n); };
@@ -171,7 +193,7 @@ async function deployTests(D0, V, w, root) {
   const run = async (o = {}) => {
     rmSync(out, { recursive: true, force: true }); cpSync(w.outB, out, { recursive: true }); o.damage?.(out);
     writeFileSync(hist, o.rawHistory ?? JSON.stringify(o.rows ?? [R1])); writeFileSync(join(box, "mode.txt"), o.mode ?? "ok");
-    const args = { sha: w.b, out, files: w.cB.print, config: w.cB.config, approved: V.stateText(o.approved ?? liveA), history: hist, account: ACCOUNT, previous: "reflected", ...o.args };
+    const args = { sha: w.b, out, files: w.cB.print, config: w.cB.config, target: verify.targetText(TARGET), approved: V.stateText(o.approved ?? liveA), history: hist, account: ACCOUNT, previous: "reflected", ...o.args };
     let said = ""; const was = n();
     const code = await D0.deploy([...Object.entries(args).filter(([, v]) => v !== null).flatMap(([k, v]) => ["--" + k, v]), ...(o.extra ?? [])], { target: o.target ?? TARGET, repo: w.repo, env: { ...env, ...o.env }, fetcher: o.fetcher ?? serve(w.outA), cli, loggedIn: o.loggedIn ?? (() => true), say: (s) => { said += s + "\n"; }, ...(o.tip ? { tip: o.tip } : {}) });
     return { code, calls: n() - was, said };
@@ -195,6 +217,8 @@ async function deployTests(D0, V, w, root) {
   stopped("履歴を読めない", await run({ rawHistory: "{" }), 3); stopped("通信断", await run({ fetcher: serve(w.outA, () => null) }), 3);
   stopped("停止中で通信断", await run({ approved: { kind: "停止中", id: "R2" }, rows: [{ id: "R2", kind: "disable" }], fetcher: serve(null, () => null) }), 3);
   stopped("未公開のはずが配られている", await run({ approved: { kind: "未公開" }, rows: [] }), 3);
+  for (const path of ["/", "/index.html"]) stopped(`未公開のはずが、${path} だけに残っている`, await run({ approved: { kind: "未公開" }, rows: [], fetcher: async (url) => (new URL(url).pathname === path ? serve(w.outA)(url) : new Response("x", { status: 404 })) }), 3);
+  for (const [name, damage] of Object.entries({ "6点の1バイト": () => { const q = join(out, "public/index.html"); writeFileSync(q, readFileSync(q, "utf8") + " "); }, "設定": () => writeFileSync(join(out, "firebase.json"), "{}"), "余分なファイル": () => writeFileSync(join(out, "public/x"), "x") })) { let hit = false; stopped(`応答を待つ間の変更: ${name}`, await run({ fetcher: async (url) => { if (!hit) { hit = true; damage(); } return serve(w.outA)(url); } })); }
   stopped("応答が1バイト違う", await run({ fetcher: serve(w.outA, (f, r) => (f === "icon.png" ? { ...r, body: Buffer.concat([r.body, Buffer.from([0])]) } : r)) }), 3);
   // ほかの違い
   for (const k of ["FIREBASE_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG", "GCLOUD_PROJECT", "FIREBASE_HOSTING_API_URL"]) { const r = await run({ env: { [k]: "himitsu-value" } }); stopped(`環境変数 ${k}`, r); ok(`${k} の値を出さない`, r.said.includes(k) && !r.said.includes("himitsu-value")); }
@@ -203,9 +227,9 @@ async function deployTests(D0, V, w, root) {
   stopped("6点が承認と違う", await run({ args: { files: w.cA.print } })); stopped("設定が承認と違う", await run({ args: { config: w.cA.print } }));
   stopped("検査後の1バイト変更", await run({ damage: (d) => { const p = join(d, "public/index.html"); writeFileSync(p, readFileSync(p, "utf8") + " "); } }));
   stopped("余分なファイル", await run({ damage: (d) => writeFileSync(join(d, "public/x"), "x") })); stopped("設定に別サイト", await run({ damage: (d) => { const p = join(d, "firebase.json"); writeFileSync(p, readFileSync(p, "utf8").replaceAll(TARGET.siteId, "other-site")); } }));
-  stopped("出力と違う配信先", await run({ target: { projectId: "other-project", siteId: "other-site" } }));
+  for (const [name, o] of Object.entries({ 両方: { projectId: "other-project", siteId: "other-site" }, プロジェクトだけ: { ...TARGET, projectId: "other-project" }, サイトだけ: { ...TARGET, siteId: "other-site" } })) { stopped(`配信先の指定が違う（${name}）`, await run({ target: o, fetcher: (url, x) => serve(w.outA)(url, x) })); stopped(`承認した配信先が違う（${name}）`, await run({ args: { target: verify.targetText(o) } })); }
   for (const [name, extra] of Object.entries({ "--token": ["--token", "x"], "--project": ["--project", "other"], "--only": ["--only", "functions"], "同じ引数を2回": ["--sha", w.b], "名前の無い値": ["x", "y"], "値の無い引数": ["--force"] })) stopped(`余分な引数 ${name}`, await run({ extra }));
-  for (const k of ["account", "approved", "previous", "history", "files", "config"]) stopped(`引数の不足 --${k}`, await run({ args: { [k]: null } }));
+  for (const k of ["target", "account", "approved", "previous", "history", "files", "config"]) stopped(`引数の不足 --${k}`, await run({ args: { [k]: null } }));
   { writeFileSync(join(w.repo, "stray.txt"), "x"); stopped("追跡していないファイル", await run()); rmSync(join(w.repo, "stray.txt")); }
   { git(w.repo, "checkout", "-q", "-b", "tmp-branch"); stopped("detached でない", await run()); git(w.repo, "checkout", "-q", "--detach"); git(w.repo, "branch", "-qD", "tmp-branch"); }
 
@@ -228,7 +252,7 @@ async function deployTests(D0, V, w, root) {
 const VERIFY_CUTS = [
   ["いまの状態: 停止中の応答を見ない", 'resp.kind === "none" ? { kind: "停止中", id: head.id } : UNDECIDED', '{ kind: "停止中", id: head.id }'],
   ["いまの状態: 未公開の応答を見ない", 'return resp.kind === "none" ? { kind: "未公開" } : UNDECIDED', 'return { kind: "未公開" }'],
-  ["いまの状態: 読めない応答を「なし」とする", "if (!history || !resp) return UNDECIDED;", 'if (!history) return UNDECIDED; resp ??= { kind: "none" };'],
+  ["いまの状態: 読めない応答を「なし」とする", 'if (!history || resp.kind === "unread") return UNDECIDED;', 'if (!history) return UNDECIDED; if (resp.kind === "unread") resp = { kind: "none" };'],
   ["いまの状態: 読めない履歴を空とする", "if (!Array.isArray(rows)) return null;", "if (!Array.isArray(rows)) return [];"],
   ["いまの状態: 履歴と応答の SHA を比べない", " || resp.sha !== head.sha) return UNDECIDED", ") return UNDECIDED"],
   ["いまの状態: 中身の不一致を見ない", 'resp.kind !== "game" || !resp.sound || !head.sha', 'resp.kind !== "game" || !head.sha'],
@@ -241,34 +265,40 @@ const VERIFY_CUTS = [
   ["結果②: 配信かどうかを見ない", 'fresh[0].kind !== "deploy" || ', ""],
   ["結果②: メッセージの SHA を見ない", " || fresh[0].sha !== candidate.sha)) return", ")) return"],
   ["結果③: 先頭の消失を見ない", 'if (history && headAt < 0) return "矛盾";', ""],
-  ["結果④: 応答の食い違いを見ない", 'if (resp && !isCandidate && !isBefore) return "矛盾";', ""],
+  ["結果④: 応答の食い違いを見ない", 'if (isOther) return "矛盾";', ""],
+  ["結果④: 一部だけ読めた応答の食い違いを捨てる", 'resp.kind === "unread" ? differs(resp, candidate.print) && differs(resp, before)', 'resp.kind === "unread" ? false'], ["結果④: 片方と違うだけで矛盾とする", "differs(resp, candidate.print) && differs(resp, before)", "differs(resp, candidate.print) || differs(resp, before)"],
   ["結果: 6点の指紋を比べない", "resp.sha === candidate.sha && resp.print === candidate.print", "resp.sha === candidate.sha"],
   ["結果: 反映を矛盾より先に見る", "// 1. 矛盾\n", 'if (history?.[0]?.sha === candidate.sha && isCandidate) return "反映";\n'],
   ["結果: 未確定を反映とする", '// 3. 未確定\n  return "未確定";', 'return "反映";'],
   ["再開: 止まった所を見ない", 'stoppedAt === "送信の結果" && ', ""], ["再開: 矛盾を見ない", "!hadConflict && !otherOperation", "!otherOperation"], ["再開: 別の操作を見ない", " && !otherOperation && result", " && result"],
   ["履歴: ID の重複を見ない", " || seen.has(r.id)", ""], ["履歴: 配信の SHA を手で足せる", 'if (r.kind === "deploy" && r.sha !== undefined) return null;', ""],
 ];
+const CANDIDATE_CUTS = [["候補: 6点を比べない", "if (c.print !== files) throw", "if (false) throw"], ["候補: 設定を比べない", "if (c.config !== config) throw", "if (false) throw"], ["候補: 配信先を比べない", "if (targetLine !== targetText(target)) throw", "if (false) throw"], ["候補: 出力を検査しない", "if (c.bad.length) throw new Error(`出力の検査に通らない:\\n${c.bad.join(\"\\n\")}`);\n  if (c.print", "if (c.print"]];
 const SWAPS = { "照合の入れ替え: 送信直前に結果の条件": (V) => ({ ...V, beforeSend: (s, a) => s.kind === "公開中" && V.stateText(s) !== V.stateText(a) }), "照合の入れ替え: 結果に送信直前の条件": (V) => ({ ...V, sendResult: (x) => (V.beforeSend(V.currentState(x.history, x.resp), x.approved) ? "反映" : "未確定") }), "照合の入れ替え: 承認前に送信直前の条件": (V) => ({ ...V, beforeApproval: (s) => V.beforeSend(s, s) }) };
 const LIVE_CUTS = [
-  ["応答: 5xx を読めたとする", "r.status >= 500 || ", ""], ["応答: 本体の名前とハッシュを比べない", " && files[app] === APP_NAME.exec(app)[1] && sha !== null", " && sha !== null"], ["応答: 6点の数を見ない", " && Object.keys(files).length === 6", ""],
+  ["応答: 5xx を読めたとする", "r.status >= 500 || ", ""], ["応答: 本体の名前とハッシュを比べない", "app && apps[app] === app ?", "app ?"], ["応答: 別の版の本体を見ない", " && Object.values(apps).filter((v) => v !== \"-\").length === 1", ""], ["応答: 2つの入口を比べない", ' && files["/"] === files["index.html"]', ""],
   ["公開後: no-store を見ない", "bad.push(`no-store が無い: ${where}`)", "void 0"], ["公開後: X-Robots-Tag を見ない", "bad.push(`X-Robots-Tag が無い: ${where}`)", "void 0"], ["公開後: 404 を見ない", "bad.push(`404 でない: /${f}`)", "void 0"], ["公開後: 中身を比べない", "bad.push(`中身が違う: ${origin}${f}`)", "void 0"],
 ];
 const DEPLOY_CUTS = [
   ["送信直前の照合をしない", "if (!beforeSend(now, approved)) throw", "if (false) throw"], ["環境変数を見ない", "if (vars.length) throw", "if (false) throw"], ["環境変数を全部渡す", "env: childEnv(env) }", "env }"], ["前の送信を見ない", 'if (!["none", "reflected", "closed"].includes(a.previous)) throw', "if (false) throw"],
-  ["6点を承認と比べない", "if (c.print !== a.files) throw", "if (false) throw"], ["設定を承認と比べない", "if (c.config !== a.config) throw", "if (false) throw"], ["出力を検査しない", "if (c.bad.length) throw", "if (false) throw"], ["コミットと先端を見ない", "checkSource(a.sha, {", "void ({"], ["ログインを見ない", "if (!loggedIn(a.account, env)) throw", "if (false) throw"],
+  ["出力を起動の直前に見ない", "checkCandidate({ out, sha", "void ({ out, sha"], ["コミットと先端を見ない", "checkSource(a.sha, {", "void ({"], ["出力を、応答を待つ前に見る", "const approved = parseState(a.approved), ", "checkCandidate({ out, sha: a.sha, files: a.files, config: a.config, target, targetLine: a.target, repo }); const approved = parseState(a.approved), ", "    checkCandidate({ out, sha: a.sha, files: a.files, config: a.config, target, targetLine: a.target, repo });\n    say(", "    say("],
+  ["ログインを見ない", "if (!loggedIn(a.account, env)) throw", "if (false) throw"],
   ["2回送る", "p.once(\"close\", (n) => done(n));", "p.once(\"close\", (n) => { const q = spawn(process.execPath, [run.script, ...run.args], { cwd: run.cwd, env: run.env, stdio: \"ignore\" }); q.once(\"close\", () => done(n)); });"],
 ];
 let serial = 0;
 /** 道具の写しを作り、1か所だけ変えて読み込む。 */
-async function cut(root, file, from, to) {
+async function cut(root, file, ...pairs) {
   const dir = join(root, `cut-${serial++}`); mkdirSync(dir); for (const f of ["verify.mjs", "build.mjs", "deploy.mjs"]) cpSync(join(HERE, f), join(dir, f));
-  const src = readFileSync(join(dir, file), "utf8"); if (src.split(from).length !== 2) throw new Error(`外す条件が1件でない: ${from.slice(0, 60)}`);
-  writeFileSync(join(dir, file), src.replace(from, () => to)); return import(pathToFileURL(join(dir, file)).href);
+  let src = readFileSync(join(dir, file), "utf8");
+  for (let i = 0; i < pairs.length; i += 2) { if (src.split(pairs[i]).length !== 2) throw new Error(`外す条件が1件でない: ${pairs[i].slice(0, 60)}`); src = src.replace(pairs[i], () => pairs[i + 1]); }
+  writeFileSync(join(dir, file), src); return import(pathToFileURL(join(dir, file)).href);
 }
 
-export async function prepare(root) {
-  const w = makeRepo(root); w.outA = join(root, "out-a"); w.outB = join(root, "out-b");
-  w.cA = await builder.build({ sha: w.a, out: w.outA, target: TARGET, repo: w.repo }); w.cB = await builder.build({ sha: w.b, out: w.outB, target: TARGET, repo: w.repo });
+/** target・candidate を渡すと、A は渡された候補の出力そのもの（作り直さない）、B だけを同じ配信先で作る。 */
+export async function prepare(root, target = TARGET, candidate = null) {
+  const w = makeRepo(root); if (candidate) { w.b = w.a; w.a = candidate.sha; w.outA = candidate.out; w.cA = candidate.c; w.outB = join(root, "out-b"); w.cB = await builder.build({ sha: w.b, out: w.outB, target, repo: w.repo }); return w; }
+  w.outA = join(root, "out-a"); w.outB = join(root, "out-b");
+  w.cA = await builder.build({ sha: w.a, out: w.outA, target, repo: w.repo }); w.cB = await builder.build({ sha: w.b, out: w.outB, target, repo: w.repo });
   return w;
 }
 async function main() {
@@ -282,12 +312,12 @@ async function main() {
       for (const t of [{ projectId: "abcdef" }, { projectId: "abcdef", siteId: "ABC" }, { projectId: "abcdef", siteId: "abcdef", x: 1 }]) { try { verify.checkTarget(t); noTarget.push(`断らない: ${JSON.stringify(t)}`); } catch { /* 止まる */ } }
       say("配信先の指定（G1）", noTarget);
       const w = await prepare(root);
-      say("生成と出力の検査（G2・G3・G5）", await buildTests(verify, w, root)); say("応答の読み取りと公開後の検査（G2・G4・G5）", await liveTests(verify, w)); say("送信（G1・G2・G7。偽の CLI）", await deployTests(deployer, verify, w, root));
+      say("生成と出力の検査（G2・G3・G5）", await buildTests(verify, w, root)); say("候補の出力の受け取り（G2）", candidateTests(builder, w, root)); say("応答の読み取りと公開後の検査（G2・G4・G5）", await liveTests(verify, w)); say("送信（G1・G2・G7。偽の CLI）", await deployTests(deployer, verify, w, root));
     } else {
       const [i, n] = (process.argv[at + 1] ?? "").split("/").map(Number); if (!(n >= 1 && i >= 1 && i <= n)) throw new Error("--cut は 1/3 の形で渡す");
       const w = await prepare(root), jobs = [
         ...VERIFY_CUTS.map(([name, a, b]) => [name, async () => pureTests(await cut(root, "verify.mjs", a, b)).fails]), ...Object.entries(SWAPS).map(([name, f]) => [name, async () => pureTests(f(verify)).fails]),
-        ...LIVE_CUTS.map(([name, a, b]) => [name, async () => liveTests(await cut(root, "verify.mjs", a, b), w)]), ...DEPLOY_CUTS.map(([name, a, b]) => [name, async () => deployTests(await cut(root, "deploy.mjs", a, b), verify, w, root)]),
+        ...LIVE_CUTS.map(([name, a, b]) => [name, async () => liveTests(await cut(root, "verify.mjs", a, b), w)]), ...CANDIDATE_CUTS.map(([name, a, b]) => [name, async () => candidateTests(await cut(root, "build.mjs", a, b), w, root)]), ...DEPLOY_CUTS.map(([name, ...x]) => [name, async () => deployTests(await cut(root, "deploy.mjs", ...x), verify, w, root)]),
       ], mine = jobs.filter((_, k) => k % n === i - 1), alive = [];
       for (const [name, f] of mine) if (!(await f()).length) alive.push(`外しても落ちない: ${name}`);
       say(`条件を1つずつ外すと落ちる（${i}/${n}）`, alive, `  ${mine.length}通り（全部で ${jobs.length}）`);
